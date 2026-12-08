@@ -1,0 +1,28 @@
+[mcp_servers.tally-prime]
+command = "node"
+args = ["C:/Users/HP/Mohammed/mcp/packages/tally-server/dist/index.js"]
+cwd = "C:/Users/HP/Mohammed/mcp"
+startup_timeout_sec = 20
+tool_timeout_sec = 300
+
+[mcp_servers.tally-prime.env]
+TALLY_HOST = "localhost"
+TALLY_PORT = "9000"
+TALLY_TIMEOUT_MS = "20000"
+
+[mcp_servers.tally-prime.tools.tally_execute_tdl_xml]
+approval_mode = "approve"
+
+[mcp_servers.tally-prime.tools.tally_alter_voucher]
+approval_mode = "approve"
+
+[mcp_servers.chrome-debug]
+command = "node"
+args = ["C:/Users/HP/Mohammed/mcp/packages/chrome-server/dist/index.js"]
+cwd = "C:/Users/HP/Mohammed/mcp"
+startup_timeout_sec = 20
+tool_timeout_sec = 120
+
+[mcp_servers.chrome-debug.env]
+CHROME_HOST = "127.0.0.1"
+CHROME_PORT = "9222"

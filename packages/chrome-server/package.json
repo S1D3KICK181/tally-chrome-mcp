@@ -1,0 +1,25 @@
+{
+  "name": "@mcp-bridge/chrome-server",
+  "version": "1.0.0",
+  "description": "MCP Server for Google Chrome via Remote Debugging Protocol (CDP)",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "chrome-mcp-server": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "axios": "^1.7.9",
+    "puppeteer-core": "^24.3.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3"
+  }
+}

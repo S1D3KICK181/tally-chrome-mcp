@@ -1,0 +1,24 @@
+{
+  "mcpServers": {
+    "tally-prime": {
+      "command": "node",
+      "args": [
+        "C:\\Users\\HP\\Mohammed\\mcp\\packages\\tally-server\\dist\\index.js"
+      ],
+      "env": {
+        "TALLY_HOST": "localhost",
+        "TALLY_PORT": "9000"
+      }
+    },
+    "chrome-debug": {
+      "command": "node",
+      "args": [
+        "C:\\Users\\HP\\Mohammed\\mcp\\packages\\chrome-server\\dist\\index.js"
+      ],
+      "env": {
+        "CHROME_HOST": "127.0.0.1",
+        "CHROME_PORT": "9222"
+      }
+    }
+  }
+}

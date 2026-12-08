@@ -1,0 +1,25 @@
+{
+  "name": "@mcp-bridge/tally-server",
+  "version": "1.0.0",
+  "description": "MCP Server for TallyPrime XML / TDL Interface",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "tally-mcp-server": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.30.0",
+    "axios": "^1.7.9",
+    "fast-xml-parser": "^4.5.3",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.4",
+    "typescript": "^5.7.3"
+  }
+}
