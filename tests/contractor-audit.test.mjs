@@ -9,6 +9,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { registerTallyTools } from "../packages/tally-server/dist/tools.js";
 import { TallyClient } from "../packages/tally-server/dist/tally-client.js";
 import { TdlTemplates } from "../packages/tally-server/dist/tdl-templates.js";
+import { ledgerStatement } from "../packages/tally-server/dist/reports.js";
 import { ledgerMonthlySummary, parseTrialBalanceReport } from "../packages/tally-server/dist/reports.js";
 import { postVouchers } from "../packages/tally-server/dist/post-vouchers.js";
 import { parseTallyMoney } from "../packages/tally-server/dist/safety.js";
@@ -129,8 +130,8 @@ test("2a. getLedgersXml emits non-wildcard MCP_Ledgers Collection with quoted gr
   assert.match(xmlAll, /<ID>MCP_Ledgers<\/ID>/);
   assert.doesNotMatch(xmlAll, /All Ledgers/);
   assert.doesNotMatch(xmlAll, /\*/);
-  assert.match(xmlAll, /<SVFROMDATE>20250401<\/SVFROMDATE>/);
-  assert.match(xmlAll, /<SVTODATE>20260331<\/SVTODATE>/);
+  assert.match(xmlAll, /<SVFROMDATE TYPE="Date">20250401<\/SVFROMDATE>/);
+  assert.match(xmlAll, /<SVTODATE TYPE="Date">20260331<\/SVTODATE>/);
 
   const xmlFiltered = TdlTemplates.getLedgersXml('Sundry Debtors "Local"', "Demo");
   assert.match(xmlFiltered, /\$\$IsBelongsTo:"Sundry Debtors \\&quot;Local\\&quot;"/);
@@ -521,7 +522,7 @@ test("4c. tally_get_ledger_balance outputs plain amounts with their Dr/Cr side",
   const res = parseToolJson(await client.callTool({ name: "tally_get_ledger_balance", arguments: { ledgerName: "State Bank of India" } }));
 
   assert.deepEqual(res, {
-    success: true, asOnDate: "Tally's current date", ledgerName: "State Bank of India", parentGroup: "Bank Accounts",
+    success: true, asOnDate: "period open on Tally's screen", ledgerName: "State Bank of India", parentGroup: "Bank Accounts",
     opening: 73556.52, openingType: "Dr", debit: 15183985, credit: 15097940.05, closing: 159601.47, closingType: "Dr"
   });
 });
@@ -1521,4 +1522,30 @@ test("10h. after a timeout nothing more is sent until Tally answers again", asyn
   busy = false;
   assert.equal(await client.sendRawXml("<ENVELOPE><C/></ENVELOPE>"), "<ENVELOPE/>");
   assert.equal(bodies.length, 2);
+});
+
+test("a ledger statement reads every month, because Tally returns only the last month of a period", async () => {
+  const asked = [];
+  const client = { sendXml: async xml => {
+    const [from, to] = ["SVFROMDATE", "SVTODATE"].map(tag => new RegExp(`<${tag}[^>]*>(\\d{8})`).exec(xml)[1]);
+    asked.push([from, to]);
+    const row = date => `<DSPVCHDATE>${date}</DSPVCHDATE><DSPVCHLEDACCOUNT>Bank</DSPVCHLEDACCOUNT><DSPVCHTYPE>Jrnl</DSPVCHTYPE><DSPVCHDRAMT>-10.50</DSPVCHDRAMT><DSPVCHCRAMT></DSPVCHCRAMT>`;
+    return { rawXml: `<ENVELOPE>${row(`${to.slice(0, 6)}01`)}${row(to)}</ENVELOPE>` };
+  } };
+  const statement = await ledgerStatement(client, "Purchases", { fromDate: "20251215", toDate: "20260210" });
+  assert.deepEqual(asked, [["20251201", "20251231"], ["20260101", "20260131"], ["20260201", "20260210"]]);
+  assert.deepEqual(statement.entries.map(entry => entry.date), ["20251231", "20260101", "20260131", "20260201", "20260210"]);
+  assert.equal(statement.totalDebit, 52.5);
+  await assert.rejects(ledgerStatement(client, "Purchases", { toDate: "20260210" }), /both required/);
+  const always = month => ({ sendXml: () => client.sendXml(`<SVFROMDATE>${month}01</SVFROMDATE><SVTODATE>${month}28</SVTODATE>`) });
+  const january = { fromDate: "20260101", toDate: "20260131" };
+  assert.deepEqual((await ledgerStatement(always("202511"), "Purchases", january)).entries, [], "Tally repeats an earlier month when the month is empty");
+  await assert.rejects(ledgerStatement(always("202602"), "Purchases", january), /unreliable/);
+});
+
+test("dated balances start on 1 April, not at the period open on Tally's screen", () => {
+  for (const [date, start] of [["20260331", "20250401"], ["20260401", "20260401"], ["20250510", "20250401"]]) {
+    assert.match(TdlTemplates.getLedgerBalanceXml("Cash", date), new RegExp(`<SVFROMDATE TYPE="Date">${start}</SVFROMDATE><SVTODATE TYPE="Date">${date}</SVTODATE>`));
+    assert.match(TdlTemplates.getLedgersXml("Bank Accounts", undefined, { toDate: date }), new RegExp(`<SVFROMDATE TYPE="Date">${start}</SVFROMDATE>`));
+  }
 });

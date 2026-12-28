@@ -125,6 +125,12 @@ export class TdlTemplates {
     return normalizeDate(dateStr);
   }
 
+  /** 1 April of the Indian financial year that contains the date. */
+  private static yearStart(dateStr: string): string {
+    const date = normalizeDate(dateStr);
+    return `${Number(date.slice(0, 4)) - (date.slice(4) < "0401" ? 1 : 0)}0401`;
+  }
+
   /**
    * Export Balance Sheet
    */
@@ -308,8 +314,10 @@ export class TdlTemplates {
     options?: { fromDate?: string; toDate?: string }
   ): string {
     const compHeader = companyName ? `<SVCURRENTCOMPANY>${this.escapeXml(companyName)}</SVCURRENTCOMPANY>` : "";
-    const fromTag = options?.fromDate ? `<SVFROMDATE>${this.formatTallyDate(options.fromDate)}</SVFROMDATE>` : "";
-    const toTag = options?.toDate ? `<SVTODATE>${this.formatTallyDate(options.toDate)}</SVTODATE>` : "";
+    // Without TYPE="Date", Tally misreads the start date here and returns zero movement.
+    const from = options?.fromDate ? this.formatTallyDate(options.fromDate) : options?.toDate ? this.yearStart(options.toDate) : "";
+    const fromTag = from ? `<SVFROMDATE TYPE="Date">${from}</SVFROMDATE>` : "";
+    const toTag = options?.toDate ? `<SVTODATE TYPE="Date">${this.formatTallyDate(options.toDate)}</SVTODATE>` : "";
     const escapedGroup = groupName ? this.escapeTdlStringLiteral(groupName) : "";
     const filterTag = groupName ? "<FILTERS>MCP_GroupFilter</FILTERS>" : "";
     const filterFormula = groupName
@@ -1044,7 +1052,8 @@ export class TdlTemplates {
     const compHeader = companyName
       ? `<SVCURRENTCOMPANY>${this.escapeXml(companyName)}</SVCURRENTCOMPANY>`
       : "";
-    const dateTag = asOnDate ? `<SVTODATE>${this.formatTallyDate(asOnDate)}</SVTODATE>` : "";
+    // Without a start date, Tally uses the period open on its screen.
+    const dateTag = asOnDate ? `<SVFROMDATE TYPE="Date">${this.yearStart(asOnDate)}</SVFROMDATE><SVTODATE TYPE="Date">${this.formatTallyDate(asOnDate)}</SVTODATE>` : "";
     const escaped = this.escapeTdlStringLiteral(ledgerName);
 
     return `

@@ -435,7 +435,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
           offset: { type: "integer", minimum: 0, description: "Rows to skip; use nextOffset from the previous reply" },
           companyName: { type: "string", description: "Company, if several are open" }
         },
-        required: ["ledgerName"]
+        required: ["ledgerName", "fromDate", "toDate"]
       }
     },
     {
@@ -875,7 +875,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
         type: "object",
         properties: {
           ledgerName: { type: "string", minLength: 1, description: "Exact ledger name" },
-          asOnDate: { type: "string", description: "Date, YYYYMMDD (default: Tally's current date)" },
+          asOnDate: { type: "string", description: "Date, YYYYMMDD; opening, debit and credit then run from 1 April of that year. Without it, the figures cover whatever period is open on Tally's screen." },
           companyName: { type: "string", description: "Company, if several are open" }
         },
         required: ["ledgerName"]
@@ -1439,7 +1439,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
         }
 
         case "tally_get_ledger_balance": {
-          return reply({ success: true, asOnDate: args.asOnDate ?? "Tally's current date", ...await ledgerBalance(tallyClient, args.ledgerName, args.asOnDate, comp) });
+          return reply({ success: true, asOnDate: args.asOnDate ?? "period open on Tally's screen", ...await ledgerBalance(tallyClient, args.ledgerName, args.asOnDate, comp) });
         }
 
         case "tally_find_vouchers": {

@@ -91,18 +91,40 @@ export async function findVouchers(client: TallyClient, search: VoucherSearch) {
     (!stockItemName || ((!voucherType || sameName(voucher.voucherType, voucherType)) && (!narrationContains || voucher.narration.toLowerCase().includes(narrationContains.toLowerCase())))));
 }
 
+/** Calendar months from one YYYYMMDD date to another, the last one ending on the end date. */
+function months(fromDate: string, toDate: string): Array<{ start: string; end: string }> {
+  const result: Array<{ start: string; end: string }> = [];
+  for (let year = Number(fromDate.slice(0, 4)), month = Number(fromDate.slice(4, 6)); ; month === 12 ? (year++, month = 1) : month++) {
+    const prefix = `${year}${String(month).padStart(2, "0")}`;
+    const last = `${prefix}${new Date(year, month, 0).getDate()}`;
+    result.push({ start: `${prefix}01`, end: last < toDate ? last : toDate });
+    if (last >= toDate) return result;
+  }
+}
+
 export async function ledgerStatement(client: TallyClient, ledgerName: string, period: Period, companyName?: string) {
   const { fromDate, toDate } = assertPeriod(period);
-  const { rawXml } = await client.sendXml(TdlTemplates.getLedgerVouchersXml(ledgerName, fromDate, toDate, companyName));
-  const c = columns(rawXml, "DSPVCHDATE", ["DSPVCHLEDACCOUNT", "DSPVCHTYPE", "DSPVCHDRAMT", "DSPVCHCRAMT"]);
-  if (!c.DSPVCHDATE.length && !/<ENVELOPE\s*(?:\/>|>\s*<\/ENVELOPE>)/i.test(rawXml)) throw new Error("Unrecognised Ledger Vouchers layout from Tally");
-  const entries = c.DSPVCHDATE.map((date, i) => ({
-    date: asDate(date),
-    particulars: c.DSPVCHLEDACCOUNT[i],
-    voucherType: c.DSPVCHTYPE[i],
-    debit: Math.abs(paise(c.DSPVCHDRAMT[i])) / 100,
-    credit: Math.abs(paise(c.DSPVCHCRAMT[i])) / 100
-  }));
+  if (!fromDate || !toDate) throw new Error("fromDate and toDate are both required for a ledger statement");
+  const entries: Array<{ date: string; particulars: string; voucherType: string; debit: number; credit: number }> = [];
+  // Tally's Ledger Vouchers report returns only the last month of a longer period, so each month is read separately.
+  for (const { start, end } of months(fromDate, toDate)) {
+    const { rawXml } = await client.sendXml(TdlTemplates.getLedgerVouchersXml(ledgerName, start, end, companyName));
+    const c = columns(rawXml, "DSPVCHDATE", ["DSPVCHLEDACCOUNT", "DSPVCHTYPE", "DSPVCHDRAMT", "DSPVCHCRAMT"]);
+    if (!c.DSPVCHDATE.length && !/<ENVELOPE\s*(?:\/>|>\s*<\/ENVELOPE>)/i.test(rawXml)) throw new Error("Unrecognised Ledger Vouchers layout from Tally");
+    c.DSPVCHDATE.forEach((text, i) => {
+      const date = asDate(text);
+      if (!/^\d{8}$/.test(date) || date > end) throw new Error(`Tally returned an entry dated ${text} for ${start} to ${end}; the statement would be unreliable`);
+      // For a month without entries, Tally repeats an earlier month.
+      if (date < start || date < fromDate) return;
+      entries.push({
+        date,
+        particulars: c.DSPVCHLEDACCOUNT[i],
+        voucherType: c.DSPVCHTYPE[i],
+        debit: Math.abs(paise(c.DSPVCHDRAMT[i])) / 100,
+        credit: Math.abs(paise(c.DSPVCHCRAMT[i])) / 100
+      });
+    });
+  }
   return {
     entries,
     totalDebit: sum(entries.map(entry => Math.round(entry.debit * 100))) / 100,
