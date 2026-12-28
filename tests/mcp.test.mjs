@@ -36,20 +36,17 @@ const original = (number = "134", masterId = "999", date = "20250531") => `<ENVE
 const entries = [{ ledgerName: "Expense", amount: 10, isDeemedPositive: true }, { ledgerName: "Cash", amount: 10, isDeemedPositive: false }];
 const isWrite = xml => /<TALLYREQUEST>Import Data<\/TALLYREQUEST>/.test(xml);
 
-test("both built stdio servers initialize and publish their tools", { timeout: 15000 }, async t => {
-  for (const name of ["tally", "chrome"]) {
-    const client = new Client({ name: "smoke", version: "1" });
-    const transport = new StdioClientTransport({ command: process.execPath, args: [resolve(`packages/${name}-server/dist/index.js`)], stderr: "pipe" });
-    try {
-      await client.connect(transport);
-      const { tools } = await client.listTools();
-      assert.ok(tools.length >= 19);
-      assert.ok(tools.some(tool => tool.name === `${name}_check_connection`));
-      assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length);
-      assert.ok(client.getInstructions()?.length > 0);
-      assert.ok(tools.every(tool => tool.annotations && tool.inputSchema.additionalProperties === false));
-    } finally { await client.close(); }
-  }
+test("the built stdio server initializes and publishes its tools", { timeout: 15000 }, async t => {
+  const client = new Client({ name: "smoke", version: "1" });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [resolve("packages/tally-server/dist/index.js")], stderr: "pipe" });
+  try {
+    await client.connect(transport);
+    const { tools } = await client.listTools();
+    assert.equal(tools.length, 25);
+    assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length);
+    assert.ok(client.getInstructions()?.length > 0);
+    assert.ok(tools.every(tool => tool.annotations && tool.inputSchema.additionalProperties === false));
+  } finally { await client.close(); }
 });
 
 test("invalid arguments are rejected before contacting Tally", async t => {
@@ -66,7 +63,6 @@ test("protection uses actual voucher number, not its Master ID", async t => {
   const tally = fakeClient(() => original());
   const client = await connect(t, tally);
   for (const [name, args] of [
-    ["tally_delete_voucher", { masterId: "999", date: "20250531" }],
     ["tally_delete_vouchers_batch", { vouchers: [{ masterId: "999", date: "20250531" }] }],
     ["tally_alter_voucher", { masterId: "999", date: "20250531", voucherType: "Journal", entries }]
   ]) {

@@ -58,6 +58,7 @@ export class TallyClient {
    */
   public sendRawXml(xml: string, timeoutMs?: number): Promise<string> {
     const run = async (): Promise<string> => {
+      if (this.timedOut) await this.assertRecovered();
       try {
         const response = await this.client.post("", xml, {
           responseType: "text",
@@ -69,6 +70,10 @@ export class TallyClient {
           throw new Error(
             `Unable to connect to TallyPrime at ${this.baseUrl}. Please verify TallyPrime is running and its XML/ODBC Server is enabled on port ${this.client.defaults.baseURL?.split(":").pop()} (Press F1 -> Settings -> Connectivity -> Client/Server configuration -> Enable ODBC/XML).`
           );
+        }
+        if (error.code === "ECONNABORTED" || error.code === "ETIMEDOUT") {
+          this.timedOut = true;
+          throw new Error(`Tally communication error: ${error.message}. Tally may still be working on this request, so do not repeat it. Use a shorter period or a narrower search.`);
         }
         throw new Error(`Tally communication error: ${error.message}`);
       }
@@ -96,6 +101,18 @@ export class TallyClient {
     if (lineError) throw new Error(`Tally rejected the request: ${String(lineError)}`);
     if (String(json?.ENVELOPE?.HEADER?.STATUS ?? "1") === "0") throw new Error("Tally returned a failed export status");
     return { rawXml, json };
+  }
+
+  private timedOut = false;
+
+  /** Tally keeps processing a request after we stop waiting, and answers one request at a time. */
+  private async assertRecovered(): Promise<void> {
+    try {
+      await this.client.get("", { responseType: "text", timeout: 5000 });
+      this.timedOut = false;
+    } catch {
+      throw new Error("Tally is still busy with an earlier request that timed out. Nothing was sent. Wait until TallyPrime responds on screen, then try again.");
+    }
   }
 
   private defaultCompany?: string;

@@ -68,7 +68,7 @@ export interface CreateLedgerInput {
   name: string;
   parentGroup: string;
   openingBalance?: number;
-  isDeemedPositive?: boolean;
+  openingBalanceType?: "Dr" | "Cr";
   mailingName?: string;
   address?: string;
   state?: string;
@@ -222,44 +222,6 @@ export class TdlTemplates {
   }
 
   /**
-   * Export DayBook entries via lightweight MCP_Daybook Collection (supports multi-day ranges deterministically)
-   */
-  public static getDaybookXml(dates?: DateFilter, companyName?: string): string {
-    const compHeader = companyName ? `<SVCURRENTCOMPANY>${this.escapeXml(companyName)}</SVCURRENTCOMPANY>` : "";
-    const svFrom = dates?.fromDate ? `<SVFROMDATE>${this.formatTallyDate(dates.fromDate)}</SVFROMDATE>` : "";
-    const svTo = dates?.toDate ? `<SVTODATE>${this.formatTallyDate(dates.toDate)}</SVTODATE>` : "";
-
-    return `
-      <ENVELOPE>
-        <HEADER>
-          <VERSION>1</VERSION>
-          <TALLYREQUEST>Export</TALLYREQUEST>
-          <TYPE>Collection</TYPE>
-          <ID>MCP_Daybook</ID>
-        </HEADER>
-        <BODY>
-          <DESC>
-            <STATICVARIABLES>
-              <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-              ${svFrom}
-              ${svTo}
-              ${compHeader}
-            </STATICVARIABLES>
-            <TDL>
-              <TDLMESSAGE>
-                <COLLECTION NAME="MCP_Daybook" ISMODIFY="No">
-                  <TYPE>Voucher</TYPE>
-                  <FETCH>MasterId, AlterId, Date, VoucherTypeName, VoucherNumber, PartyLedgerName, Narration, Amount, IsInvoice</FETCH>
-                </COLLECTION>
-              </TDLMESSAGE>
-            </TDL>
-          </DESC>
-        </BODY>
-      </ENVELOPE>
-    `.trim();
-  }
-
-  /**
    * Export Trial Balance
    */
   public static getTrialBalanceXml(
@@ -299,27 +261,35 @@ export class TdlTemplates {
   }
 
   /**
-   * Export all loaded Companies
+   * Name and parent of every ledger, without balances (cheap for any number of ledgers)
    */
-  public static getCompaniesXml(): string {
+  public static getLedgerNamesXml(companyName?: string): string {
+    const compHeader = companyName ? `<SVCURRENTCOMPANY>${this.escapeXml(companyName)}</SVCURRENTCOMPANY>` : "";
     return `
       <ENVELOPE>
         <HEADER>
           <VERSION>1</VERSION>
           <TALLYREQUEST>Export</TALLYREQUEST>
-          <TYPE>Collection</TYPE>
-          <ID>ListOfCompanies</ID>
+          <TYPE>Data</TYPE>
+          <ID>MCP_LedgerNames</ID>
         </HEADER>
         <BODY>
           <DESC>
             <STATICVARIABLES>
               <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+              ${compHeader}
             </STATICVARIABLES>
             <TDL>
               <TDLMESSAGE>
-                <COLLECTION NAME="ListOfCompanies" ISMODIFY="No">
-                  <TYPE>Company</TYPE>
-                  <FETCH>NAME, STARTINGFROM, ENDINGAT, GUID, BOOKSFROM</FETCH>
+                <REPORT NAME="MCP_LedgerNames"><FORMS>F</FORMS></REPORT>
+                <FORM NAME="F"><PARTS>P</PARTS></FORM>
+                <PART NAME="P"><LINES>L</LINES><REPEAT>L : MCP_LedgerNamesCol</REPEAT><SCROLLED>Vertical</SCROLLED></PART>
+                <LINE NAME="L"><FIELDS>FName, FParent</FIELDS></LINE>
+                <FIELD NAME="FName"><SET>$Name</SET></FIELD>
+                <FIELD NAME="FParent"><SET>$Parent</SET></FIELD>
+                <COLLECTION NAME="MCP_LedgerNamesCol">
+                  <TYPE>Ledger</TYPE>
+                  <FETCH>Name, Parent</FETCH>
                 </COLLECTION>
               </TDLMESSAGE>
             </TDL>
@@ -457,39 +427,7 @@ export class TdlTemplates {
               <REPORTNAME>Ledger Vouchers</REPORTNAME>
               <STATICVARIABLES>
                 <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-                <LEDGERNAME>${ledgerName}</LEDGERNAME>
-                <EXPLODEFLAG>Yes</EXPLODEFLAG>
-                ${dateHeaders}
-                ${compHeader}
-              </STATICVARIABLES>
-            </REQUESTDESC>
-          </EXPORTDATA>
-        </BODY>
-      </ENVELOPE>
-    `.trim();
-  }
-
-  /**
-   * Get vouchers by type (e.g. Journal, Sales, Purchase)
-   */
-  public static getVouchersByTypeXml(voucherTypeName: string, fromDate?: string, toDate?: string, companyName?: string): string {
-    const compHeader = companyName ? `<SVCURRENTCOMPANY>${this.escapeXml(companyName)}</SVCURRENTCOMPANY>` : "";
-    const dateHeaders = `
-      ${fromDate ? `<SVFROMDATE>${fromDate}</SVFROMDATE>` : ''}
-      ${toDate ? `<SVTODATE>${toDate}</SVTODATE>` : ''}
-    `;
-    return `
-      <ENVELOPE>
-        <HEADER>
-          <TALLYREQUEST>Export Data</TALLYREQUEST>
-        </HEADER>
-        <BODY>
-          <EXPORTDATA>
-            <REQUESTDESC>
-              <REPORTNAME>Voucher Register</REPORTNAME>
-              <STATICVARIABLES>
-                <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
-                <VOUCHERTYPENAME>${voucherTypeName}</VOUCHERTYPENAME>
+                <LEDGERNAME>${this.escapeXml(ledgerName)}</LEDGERNAME>
                 <EXPLODEFLAG>Yes</EXPLODEFLAG>
                 ${dateHeaders}
                 ${compHeader}
@@ -828,8 +766,11 @@ export class TdlTemplates {
   public static createLedgerXml(input: CreateLedgerInput, companyName?: string): string {
     const compHeader = companyName ? `<SVCURRENTCOMPANY>${this.escapeXml(companyName)}</SVCURRENTCOMPANY>` : "";
     const mailingName = input.mailingName || input.name;
-    const isPositive = input.isDeemedPositive ?? ((input.openingBalance || 0) < 0 ? false : true);
-    const deemedPositiveStr = isPositive ? "Yes" : "No";
+    if (input.openingBalance && input.openingBalanceType !== "Dr" && input.openingBalanceType !== "Cr") {
+      throw new Error("openingBalanceType ('Dr' or 'Cr') is required when openingBalance is provided");
+    }
+    // Tally imports a debit opening balance as a negative amount.
+    const opening = moneyUnits(input.openingBalance || 0) / 100 * (input.openingBalanceType === "Dr" ? -1 : 1);
 
     return `
       <ENVELOPE>
@@ -850,8 +791,7 @@ export class TdlTemplates {
               <LEDGER NAME="${this.escapeXml(input.name)}" ACTION="Create">
                 <NAME>${this.escapeXml(input.name)}</NAME>
                 <PARENT>${this.escapeXml(input.parentGroup)}</PARENT>
-                <OPENINGBALANCE>${input.openingBalance || 0}</OPENINGBALANCE>
-                <ISDEEMEDPOSITIVE>${deemedPositiveStr}</ISDEEMEDPOSITIVE>
+                <OPENINGBALANCE>${opening === 0 ? "0.00" : opening.toFixed(2)}</OPENINGBALANCE>
                 <MAILINGNAME>${this.escapeXml(mailingName)}</MAILINGNAME>
                 ${input.address ? `<ADDRESS.LIST><ADDRESS>${this.escapeXml(input.address)}</ADDRESS></ADDRESS.LIST>` : ""}
                 ${input.state ? `<STATENAME>${this.escapeXml(input.state)}</STATENAME>` : ""}
@@ -1562,13 +1502,13 @@ export class TdlTemplates {
   }
 }
 
-function asArray<T>(val: T | T[] | undefined | null): T[] {
+export function asArray<T>(val: T | T[] | undefined | null): T[] {
   if (Array.isArray(val)) return val;
   if (val === undefined || val === null || (typeof val === "string" && val.trim() === "")) return [];
   return [val];
 }
 
-function scalarText(val: any): string {
+export function scalarText(val: any): string {
   if (val === undefined || val === null) return "";
   if (typeof val === "object") {
     return val["#text"] !== undefined && val["#text"] !== null ? String(val["#text"]).trim() : "";
@@ -1759,50 +1699,6 @@ export function normalizeStockItemsResponse(json: any): NormalizedStockItem[] {
   return items;
 }
 
-export interface NormalizedDaybookVoucher {
-  masterId: string;
-  alterId: string;
-  date: string;
-  voucherType: string;
-  voucherNumber: string;
-  partyLedgerName: string;
-  narration: string;
-  amount: number;
-  isInvoice: boolean;
-}
-
-export function normalizeDaybookResponse(json: any): NormalizedDaybookVoucher[] {
-  const direct = asArray(json?.ENVELOPE?.BODY?.DATA?.COLLECTION?.VOUCHER ?? json?.ENVELOPE?.COLLECTION?.VOUCHER);
-  const fromDataMessages = asArray(json?.ENVELOPE?.BODY?.DATA?.TALLYMESSAGE).flatMap((m: any) =>
-    asArray(m?.VOUCHER)
-  );
-  const fromImportMessages = asArray(json?.ENVELOPE?.BODY?.IMPORTDATA?.REQUESTDATA?.TALLYMESSAGE).flatMap((m: any) =>
-    asArray(m?.VOUCHER)
-  );
-
-  const rawNodes = direct.length > 0 ? direct : fromDataMessages.length > 0 ? fromDataMessages : fromImportMessages;
-  const results: NormalizedDaybookVoucher[] = [];
-  for (const v of rawNodes) {
-    if (!v || typeof v !== "object") continue;
-    const masterId = scalarText(v.MASTERID) || scalarText(v["@_MASTERID"]) || scalarText(v.MASTER_ID);
-    const date = scalarText(v.DATE);
-    const voucherType = scalarText(v.VOUCHERTYPENAME) || scalarText(v["@_VCHTYPE"]);
-    if (!masterId && !date && !voucherType) continue;
-    results.push({
-      masterId,
-      alterId: scalarText(v.ALTERID),
-      date,
-      voucherType,
-      voucherNumber: scalarText(v.VOUCHERNUMBER),
-      partyLedgerName: scalarText(v.PARTYLEDGERNAME),
-      narration: scalarText(v.NARRATION),
-      amount: Math.abs(parseMoneySafe(v.AMOUNT)),
-      isInvoice: /^yes$/i.test(scalarText(v.ISINVOICE))
-    });
-  }
-  return results;
-}
-
 export function normalizeVoucherSummaryResponse(json: any): Array<{
   masterId: string;
   date: string;
@@ -1852,225 +1748,4 @@ export function normalizeVoucherSummaryResponse(json: any): Array<{
     });
   }
   return out;
-}
-
-export interface TrialBalanceRow {
-  name: string;
-  openingDr: number;
-  openingCr: number;
-  debit: number;
-  credit: number;
-  closingDr: number;
-  closingCr: number;
-}
-
-export function parseTrialBalanceReport(json: any): {
-  rows: TrialBalanceRow[];
-  totals: { openingDr: number; openingCr: number; debit: number; credit: number; closingDr: number; closingCr: number };
-  differenceInOpeningBalances: number;
-} {
-  const root = json?.ENVELOPE?.BODY?.DATA ?? json?.ENVELOPE ?? {};
-  const names = asArray(root.DSPACCNAME);
-  const infos = asArray(root.DSPACCINFO);
-  const count = Math.min(names.length, infos.length);
-  const rows: TrialBalanceRow[] = [];
-
-  for (let i = 0; i < count; i++) {
-    const name = scalarText(names[i]?.DSPDISPNAME ?? names[i]?.NAME ?? names[i]);
-    const info: any = infos[i] || {};
-    if (!name) continue;
-
-    let openingDr = 0;
-    let openingCr = 0;
-    if (info.DSPOPDR !== undefined || info.DSPOPCR !== undefined || info.DSPOPENING !== undefined) {
-      openingDr = Math.abs(parseMoneySafe(info.DSPOPDR?.DSPDRAMTA ?? info.DSPOPDR?.DSPOPDRAMT ?? info.DSPOPDR?.DSPOPAMTA ?? info.DSPOPENING?.DSPDRAMTA ?? info.DSPOPDR));
-      openingCr = Math.abs(parseMoneySafe(info.DSPOPCR?.DSPCRAMTA ?? info.DSPOPCR?.DSPOPCRAMT ?? info.DSPOPCR?.DSPOPAMTA ?? info.DSPOPENING?.DSPCRAMTA ?? info.DSPOPCR));
-    } else if (info.DSPOPAMTA !== undefined || info.DSPOPAMT !== undefined) {
-      const opSigned = parseMoneySafe(info.DSPOPAMT?.DSPOPAMTA ?? info.DSPOPAMTA ?? info.DSPOPAMT);
-      if (opSigned < 0) openingDr = Math.abs(opSigned);
-      else if (opSigned > 0) openingCr = opSigned;
-    }
-
-    const hasExplicitClosing = info.DSPCLDR !== undefined || info.DSPCLCR !== undefined || info.DSPCLAMT !== undefined || info.DSPCLAMTA !== undefined;
-    let debit = 0;
-    let credit = 0;
-    let closingDr = 0;
-    let closingCr = 0;
-
-    if (info.DSPTRANS !== undefined || info.DSPTRDR !== undefined || info.DSPTRCR !== undefined) {
-      debit = Math.abs(parseMoneySafe(info.DSPTRANS?.DSPDRAMTA ?? info.DSPTRDR?.DSPDRAMTA ?? info.DSPTRDR));
-      credit = Math.abs(parseMoneySafe(info.DSPTRANS?.DSPCRAMTA ?? info.DSPTRCR?.DSPCRAMTA ?? info.DSPTRCR));
-    } else if (hasExplicitClosing && (info.DSPDRAMTA !== undefined || info.DSPCRAMTA !== undefined)) {
-      debit = Math.abs(parseMoneySafe(info.DSPDRAMTA));
-      credit = Math.abs(parseMoneySafe(info.DSPCRAMTA));
-    }
-
-    if (info.DSPCLDR !== undefined || info.DSPCLCR !== undefined) {
-      closingDr = Math.abs(parseMoneySafe(info.DSPCLDR?.DSPDRAMTA ?? info.DSPCLDR?.DSPCLDRAMT ?? info.DSPCLDR?.DSPCLAMTA ?? info.DSPCLAMT?.DSPDRAMTA ?? info.DSPCLDR));
-      closingCr = Math.abs(parseMoneySafe(info.DSPCLCR?.DSPCRAMTA ?? info.DSPCLCR?.DSPCLCRAMT ?? info.DSPCLCR?.DSPCLAMTA ?? info.DSPCLAMT?.DSPCRAMTA ?? info.DSPCLCR));
-      if (closingDr === 0 && closingCr === 0 && info.DSPCLAMT !== undefined && scalarText(info.DSPCLAMT?.DSPDRAMTA) === "" && scalarText(info.DSPCLAMT?.DSPCRAMTA) === "") {
-        const clSigned = parseMoneySafe(info.DSPCLAMT?.DSPCLAMTA ?? info.DSPCLAMT);
-        if (clSigned < 0) closingDr = Math.abs(clSigned);
-        else if (clSigned > 0) closingCr = clSigned;
-      }
-    } else if (info.DSPCLAMT !== undefined) {
-      const clAmtDr = info.DSPCLAMT?.DSPDRAMTA;
-      const clAmtCr = info.DSPCLAMT?.DSPCRAMTA;
-      if (scalarText(clAmtDr) !== "" || scalarText(clAmtCr) !== "") {
-        closingDr = Math.abs(parseMoneySafe(clAmtDr));
-        closingCr = Math.abs(parseMoneySafe(clAmtCr));
-      } else {
-        const clSigned = parseMoneySafe(info.DSPCLAMT?.DSPCLAMTA ?? info.DSPCLAMT);
-        if (clSigned < 0) closingDr = Math.abs(clSigned);
-        else if (clSigned > 0) closingCr = clSigned;
-      }
-    } else if (info.DSPCLAMTA !== undefined) {
-      if (typeof info.DSPCLAMTA === "object" && (info.DSPCLAMTA.DSPDRAMTA !== undefined || info.DSPCLAMTA.DSPCRAMTA !== undefined)) {
-        closingDr = Math.abs(parseMoneySafe(info.DSPCLAMTA.DSPDRAMTA));
-        closingCr = Math.abs(parseMoneySafe(info.DSPCLAMTA.DSPCRAMTA));
-      } else {
-        const clSigned = parseMoneySafe(info.DSPCLAMTA);
-        if (clSigned < 0) closingDr = Math.abs(clSigned);
-        else if (clSigned > 0) closingCr = clSigned;
-      }
-    } else if (info.DSPTRANS === undefined && info.DSPTRDR === undefined && info.DSPTRCR === undefined) {
-      closingDr = Math.abs(parseMoneySafe(info.DSPDRAMTA));
-      closingCr = Math.abs(parseMoneySafe(info.DSPCRAMTA));
-    }
-
-    rows.push({ name, openingDr, openingCr, debit, credit, closingDr, closingCr });
-  }
-
-  const grandTotalRow = rows.find(r => /^(grand\s*total|total)$/i.test(r.name));
-  const totals = grandTotalRow
-    ? {
-        openingDr: grandTotalRow.openingDr,
-        openingCr: grandTotalRow.openingCr,
-        debit: grandTotalRow.debit,
-        credit: grandTotalRow.credit,
-        closingDr: grandTotalRow.closingDr,
-        closingCr: grandTotalRow.closingCr
-      }
-    : rows.reduce(
-        (acc, r) => ({
-          openingDr: acc.openingDr + r.openingDr,
-          openingCr: acc.openingCr + r.openingCr,
-          debit: acc.debit + r.debit,
-          credit: acc.credit + r.credit,
-          closingDr: acc.closingDr + r.closingDr,
-          closingCr: acc.closingCr + r.closingCr
-        }),
-        { openingDr: 0, openingCr: 0, debit: 0, credit: 0, closingDr: 0, closingCr: 0 }
-      );
-
-  const diffRow = rows.find(r => /difference in opening/i.test(r.name));
-  const differenceInOpeningBalances = diffRow ? (diffRow.closingCr - diffRow.closingDr) : 0;
-
-  return { rows, totals, differenceInOpeningBalances };
-}
-
-export interface StatementLineItem {
-  name: string;
-  mainAmount: number;
-  subAmount: number;
-  amount: number;
-}
-
-export function parseBalanceSheetReport(json: any): {
-  assets: StatementLineItem[];
-  liabilities: StatementLineItem[];
-  differenceInOpeningBalances: number;
-  rows: StatementLineItem[];
-} {
-  const root = json?.ENVELOPE?.BODY?.DATA ?? json?.ENVELOPE ?? {};
-  const bsNames = asArray(root.BSNAME);
-  const bsAmts = asArray(root.BSAMT);
-
-  const assets: StatementLineItem[] = [];
-  const liabilities: StatementLineItem[] = [];
-  const rows: StatementLineItem[] = [];
-  let section: "liabilities" | "assets" = "liabilities";
-  let differenceInOpeningBalances = 0;
-
-  const count = Math.min(bsNames.length, bsAmts.length);
-  for (let i = 0; i < count; i++) {
-    const name = scalarText(bsNames[i]?.DSPACCNAME?.DSPDISPNAME ?? bsNames[i]?.DSPDISPNAME ?? bsNames[i]?.NAME ?? bsNames[i]);
-    if (!name) continue;
-    const rawMain = parseMoneySafe(bsAmts[i]?.BSMAINAMT);
-    const rawSub = parseMoneySafe(bsAmts[i]?.BSSUBAMT);
-    const mainAmount = Math.abs(rawMain);
-    const subAmount = Math.abs(rawSub);
-    const amount = mainAmount > 0 ? mainAmount : subAmount;
-    const item: StatementLineItem = { name, mainAmount, subAmount, amount };
-    rows.push(item);
-
-    if (/^(fixed assets|investments|current assets|misc\.? expenses)/i.test(name)) {
-      section = "assets";
-    } else if (/^(capital account|loans|current liabilities|branch|suspense|profit & loss|difference in opening)/i.test(name)) {
-      section = "liabilities";
-    }
-
-    if (/difference in opening/i.test(name)) {
-      differenceInOpeningBalances = rawMain !== 0 ? rawMain : rawSub;
-    }
-
-    if (section === "assets") assets.push(item);
-    else liabilities.push(item);
-  }
-
-  return { assets, liabilities, differenceInOpeningBalances, rows };
-}
-
-export function parseProfitAndLossReport(json: any): {
-  income: StatementLineItem[];
-  expenses: StatementLineItem[];
-  netProfitOrLoss: number;
-  rows: StatementLineItem[];
-} {
-  const root = json?.ENVELOPE?.BODY?.DATA ?? json?.ENVELOPE ?? {};
-  const plNames = asArray(root.PLNAME);
-  const plAmts = asArray(root.PLAMT);
-  const useBsFallback = plNames.length === 0 && asArray(root.BSNAME).length > 0;
-  const names = useBsFallback ? asArray(root.BSNAME) : plNames;
-  const amts = useBsFallback ? asArray(root.BSAMT) : plAmts;
-
-  const income: StatementLineItem[] = [];
-  const expenses: StatementLineItem[] = [];
-  const rows: StatementLineItem[] = [];
-  let section: "expenses" | "income" = "expenses";
-  let netProfitOrLoss = 0;
-
-  const count = Math.min(names.length, amts.length);
-  for (let i = 0; i < count; i++) {
-    const name = scalarText(names[i]?.DSPACCNAME?.DSPDISPNAME ?? names[i]?.DSPDISPNAME ?? names[i]?.NAME ?? names[i]);
-    if (!name) continue;
-    const rawMain = parseMoneySafe(amts[i]?.PLMAINAMT ?? amts[i]?.BSMAINAMT);
-    const rawSub = parseMoneySafe(amts[i]?.PLSUBAMT ?? amts[i]?.BSSUBAMT);
-    const mainAmount = Math.abs(rawMain);
-    const subAmount = Math.abs(rawSub);
-    const amount = mainAmount > 0 ? mainAmount : subAmount;
-    const item: StatementLineItem = { name, mainAmount, subAmount, amount };
-    rows.push(item);
-
-    if (/^(sales|direct incomes|indirect incomes|closing stock)/i.test(name)) {
-      section = "income";
-    } else if (/^(opening stock|purchase|direct expenses|indirect expenses)/i.test(name)) {
-      section = "expenses";
-    }
-
-    if (/^nett?\s*profit/i.test(name)) {
-      netProfitOrLoss = amount;
-      continue;
-    }
-    if (/^nett?\s*loss/i.test(name)) {
-      netProfitOrLoss = -amount;
-      continue;
-    }
-    if (/^(gross profit|gross loss|total)/i.test(name)) continue;
-
-    if (section === "income") income.push(item);
-    else expenses.push(item);
-  }
-
-  return { income, expenses, netProfitOrLoss, rows };
 }

@@ -13,7 +13,8 @@ These rules apply to all AI agents operating within this workspace.
   - Inspecting ledger summaries: Use `tally_get_ledger_monthly_summary`.
   - Checking ledger balances: Use `tally_get_ledger_balance`.
   - Searching vouchers: Use `tally_find_vouchers`.
-  - GST portal scraping: Use `chrome_fetch_gstr3b_period` or `chrome_smart_extract`.
+  - Finding ledgers and vouchers, and all reports: Use the `tally_get_*` tools.
+- For the GST portal, use your own built-in browser, following the `gst-portal-automation` skill. The user signs in; never enter their password or CAPTCHA.
 - Writing external scripts should only be done if an entirely new, unmapped workflow is needed.
 
 ---

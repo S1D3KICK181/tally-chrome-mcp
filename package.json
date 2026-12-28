@@ -1,7 +1,7 @@
 {
-  "name": "tally-chrome-mcp-workspace",
+  "name": "tally-mcp-workspace",
   "version": "1.0.0",
-  "description": "Modular MCP Servers for TallyPrime and Google Chrome (CDP)",
+  "description": "MCP server for TallyPrime",
   "private": true,
   "workspaces": [
     "packages/*"
@@ -11,9 +11,7 @@
     "pretest": "npm run build",
     "test": "node --test",
     "start:tally": "npm run start --workspace=@mcp-bridge/tally-server",
-    "start:chrome": "npm run start --workspace=@mcp-bridge/chrome-server",
-    "dev:tally": "npm run dev --workspace=@mcp-bridge/tally-server",
-    "dev:chrome": "npm run dev --workspace=@mcp-bridge/chrome-server"
+    "dev:tally": "npm run dev --workspace=@mcp-bridge/tally-server"
   },
   "devDependencies": {
     "typescript": "^5.7.3",

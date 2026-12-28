@@ -6,23 +6,19 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { TallyClient } from "./tally-client.js";
-import {
-  TdlTemplates,
-  normalizeDaybookResponse,
-  normalizeGroupsResponse,
-  normalizeLedgersResponse,
-  normalizeStockItemsResponse,
-  normalizeVoucherSummaryResponse,
-  parseBalanceSheetReport,
-  parseProfitAndLossReport,
-  parseTrialBalanceReport
-} from "./tdl-templates.js";
+import { TdlTemplates, asArray, normalizeGroupsResponse, normalizeStockItemsResponse } from "./tdl-templates.js";
+import { contractorAuditSummary, findVouchers, ledgerBalance, ledgerMonthlySummary, ledgerStatement, listLedgers, loadGroups, page, parseBalanceSheetReport, parseProfitAndLossReport, trialBalance } from "./reports.js";
 import { createDistributedVouchers } from "./distributed-vouchers.js";
 import { deleteVouchers, getMutationTarget, undoMonthVouchers } from "./mutations.js";
-import { importResult, moneyUnits, parseTallyMoney, readBalance, readTag, readTagAll } from "./safety.js";
+import { importResult, moneyUnits, parseTallyMoney, readBalance, readTag, validateVoucher } from "./safety.js";
 import { postVouchers } from "./post-vouchers.js";
 import { normalizeReadArguments } from "./compatibility.js";
 import { reclassifyBankSuspenseBatch, replaceCreditLedgerBatch } from "./ledger-replacement.js";
+
+/** Replies are compact JSON: indentation alone added about a third to their size. */
+function reply(result: object, isError = false) {
+  return { isError, content: [{ type: "text" as const, text: JSON.stringify(result) }] };
+}
 
 function parseVoucherDetails(vchNode: any) {
   if (!vchNode) return null;
@@ -118,16 +114,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
   const tools: Tool[] = [
     {
       name: "tally_check_connection",
-      description:
-        "Check connection to TallyPrime XML Server, verify if Tally is running, and get active company info.",
-      inputSchema: {
-        type: "object",
-        properties: {}
-      }
-    },
-    {
-      name: "tally_get_companies",
-      description: "Get a list of all currently loaded/opened companies in TallyPrime.",
+      description: "Check that TallyPrime is reachable. Lists the open companies and shows which one the tools will use.",
       inputSchema: {
         type: "object",
         properties: {}
@@ -135,187 +122,100 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
     },
     {
       name: "tally_get_ledgers",
-      description:
-        "Retrieve ledgers from TallyPrime with balances, parent group, and statutory/bank info. Can optionally filter by group and date range.",
+      description: "List ledgers with their parent group, to find exact ledger names. groupName includes its subgroups. Set includeDetails with a groupName of up to 50 ledgers to add opening, debit, credit and closing balances, PAN, GSTIN, TDS and bank details.",
       inputSchema: {
         type: "object",
         properties: {
-          groupName: {
-            type: "string",
-            description: "Optional parent group to filter by (e.g., 'Sundry Debtors', 'Sundry Creditors', 'Bank Accounts', 'Direct Expenses')"
-          },
-          fromDate: {
-            type: "string",
-            description: "Optional start date in YYYYMMDD format (e.g., '20250401')"
-          },
-          toDate: {
-            type: "string",
-            description: "Optional end date in YYYYMMDD format (e.g., '20260331')"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional specific company name if multiple companies are open"
-          }
+          groupName: { type: "string", description: "Group, e.g. 'Sundry Debtors' or 'Duties & Taxes'" },
+          nameContains: { type: "string", description: "Part of the ledger name" },
+          includeDetails: { type: "boolean", description: "Add balances and statutory details (needs groupName)" },
+          fromDate: { type: "string", description: "Start date for the balances, YYYYMMDD" },
+          toDate: { type: "string", description: "End date for the balances, YYYYMMDD" },
+          limit: { type: "integer", minimum: 1, maximum: 1000, description: "Rows per reply (default 200)" },
+          offset: { type: "integer", minimum: 0, description: "Rows to skip; use nextOffset from the previous reply" },
+          companyName: { type: "string", description: "Company, if several are open" }
         }
       }
     },
     {
       name: "tally_get_groups",
-      description: "Retrieve all Account Groups in TallyPrime.",
+      description: "List all account groups with their parent group.",
       inputSchema: {
         type: "object",
         properties: {
-          companyName: {
-            type: "string",
-            description: "Optional specific company name"
-          }
+          companyName: { type: "string", description: "Company, if several are open" }
         }
       }
     },
     {
       name: "tally_get_stock_items",
-      description:
-        "Retrieve inventory stock items with closing balance, base units, closing rate, and closing value.",
+      description: "List stock items with unit, closing quantity, rate and value. Give stockItemName for one item as on a date.",
       inputSchema: {
         type: "object",
         properties: {
-          companyName: {
-            type: "string",
-            description: "Optional specific company name"
-          }
-        }
-      }
-    },
-    {
-      name: "tally_get_daybook",
-      description:
-        "Retrieve Day Book vouchers for a specified date or date range with pagination.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          fromDate: {
-            type: "string",
-            description: "Start date in YYYYMMDD format (e.g., '20260401') or DD-MM-YYYY"
-          },
-          toDate: {
-            type: "string",
-            description: "End date in YYYYMMDD format (e.g., '20260430') or DD-MM-YYYY"
-          },
-          limit: {
-            type: "integer",
-            minimum: 1,
-            maximum: 5000,
-            default: 500,
-            description: "Maximum number of vouchers to return (default: 500)"
-          },
-          offset: {
-            type: "integer",
-            minimum: 0,
-            default: 0,
-            description: "Number of vouchers to skip before returning results (default: 0)"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional specific company name"
-          }
+          stockItemName: { type: "string", description: "Exact stock item name" },
+          asOnDate: { type: "string", description: "Date for a single item, YYYYMMDD" },
+          limit: { type: "integer", minimum: 1, maximum: 1000, description: "Rows per reply (default 200)" },
+          offset: { type: "integer", minimum: 0, description: "Rows to skip; use nextOffset from the previous reply" },
+          companyName: { type: "string", description: "Company, if several are open" }
         }
       }
     },
     {
       name: "tally_get_trial_balance",
-      description: "Retrieve the Trial Balance report from TallyPrime with structured rows and totals.",
+      description: "Trial Balance with correct totals. Rows marked group:true contain the rows after them; totals count each amount once. Columns that are zero are left out.",
       inputSchema: {
         type: "object",
         properties: {
-          fromDate: {
-            type: "string",
-            description: "Start date in YYYYMMDD format (e.g., '20260401')"
-          },
-          toDate: {
-            type: "string",
-            description: "End date in YYYYMMDD format (e.g., '20260430')"
-          },
-          explode: {
-            type: "boolean",
-            default: true,
-            description: "Explode groups into child ledgers (default: true)"
-          },
-          includeOpening: {
-            type: "boolean",
-            description: "Include Opening Balance columns (DSPSHOWOPENING)"
-          },
-          includeTransactions: {
-            type: "boolean",
-            description: "Include Debit/Credit Transactions columns (DSPSHOWTRANS)"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional specific company name"
-          }
+          fromDate: { type: "string", description: "Start date, YYYYMMDD" },
+          toDate: { type: "string", description: "End date, YYYYMMDD" },
+          explode: { type: "boolean", description: "Show what is inside each primary group (default true)" },
+          includeOpening: { type: "boolean", description: "Add opening balances" },
+          includeTransactions: { type: "boolean", description: "Add debit and credit movement" },
+          limit: { type: "integer", minimum: 1, maximum: 2000, description: "Rows per reply (default 300)" },
+          offset: { type: "integer", minimum: 0, description: "Rows to skip; use nextOffset from the previous reply" },
+          companyName: { type: "string", description: "Company, if several are open" }
         }
       }
     },
     {
       name: "tally_get_balance_sheet",
-      description: "Retrieve the Balance Sheet report from TallyPrime.",
+      description: "Balance Sheet as groups with their largest items, totals for both sides, and any difference in opening balances. A negative amount is a contra balance.",
       inputSchema: {
         type: "object",
         properties: {
-          toDate: {
-            type: "string",
-            description: "As on date in YYYYMMDD format (e.g., '20260331')"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional specific company name"
-          }
+          toDate: { type: "string", description: "As on date, YYYYMMDD" },
+          itemsPerGroup: { type: "integer", minimum: 0, maximum: 1000, description: "Largest items listed in each group (default 50). Group totals always cover everything." },
+          companyName: { type: "string", description: "Company, if several are open" }
         }
       }
     },
     {
       name: "tally_get_profit_and_loss",
-      description: "Retrieve the Profit & Loss statement from TallyPrime.",
+      description: "Profit & Loss as income and expense groups with their ledgers, totals, and net profit (negative for a loss).",
       inputSchema: {
         type: "object",
         properties: {
-          fromDate: {
-            type: "string",
-            description: "Start date in YYYYMMDD format (e.g., '20260401')"
-          },
-          toDate: {
-            type: "string",
-            description: "End date in YYYYMMDD format (e.g., '20260331')"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional specific company name"
-          }
+          fromDate: { type: "string", description: "Start date, YYYYMMDD" },
+          toDate: { type: "string", description: "End date, YYYYMMDD" },
+          itemsPerGroup: { type: "integer", minimum: 0, maximum: 1000, description: "Largest items listed in each group (default 50). Group totals always cover everything." },
+          companyName: { type: "string", description: "Company, if several are open" }
         }
       }
     },
     {
       name: "tally_get_voucher",
-      description: "Fetch full voucher details (including inventory items, batch allocations, tax rates, and ledger entries). Use masterId for an exact Master ID lookup, e.g. { masterId: 18248 }, or voucherNumberOrGuid for a voucher number/GUID/legacy ID search. Supply one selector.",
+      description: "Full details of one voucher: ledger entries, bill references, stock items and tax rates. Supply exactly one of masterId (from tally_find_vouchers) or voucherNumberOrGuid.",
       inputSchema: {
         type: "object",
         properties: {
-          voucherNumberOrGuid: {
-            type: "string",
-            minLength: 1,
-            pattern: "\\S",
-            description: "The voucher number, GUID, or Master ID to search"
-          },
           masterId: {
-            anyOf: [
-              { type: "string", pattern: "^[1-9][0-9]*$" },
-              { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER }
-            ],
-            description: "Exact Master ID returned by tally_find_vouchers, as a positive integer or digit string. Supply this instead of voucherNumberOrGuid."
+            anyOf: [{ type: "string", pattern: "^[1-9][0-9]*$" }, { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER }],
+            description: "Master ID. Always identifies a single voucher."
           },
-          companyName: {
-            type: "string",
-            description: "Optional specific company name"
-          }
+          voucherNumberOrGuid: { type: "string", minLength: 1, pattern: "\\S", description: "Voucher number or GUID. Fails if several vouchers share the number." },
+          includeRaw: { type: "boolean", description: "Also return every Tally field (large)" },
+          companyName: { type: "string", description: "Company, if several are open" }
         },
         oneOf: [{ required: ["voucherNumberOrGuid"] }, { required: ["masterId"] }]
       }
@@ -444,14 +344,8 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
             type: "string",
             description: "Parent group (e.g. 'Sundry Debtors', 'Sundry Creditors', 'Bank Accounts', 'Indirect Expenses')"
           },
-          openingBalance: {
-            type: "number",
-            description: "Optional opening balance"
-          },
-          isDeemedPositive: {
-            type: "boolean",
-            description: "True if Debit balance, False if Credit balance"
-          },
+          openingBalance: { type: "number", minimum: 0, description: "Opening balance amount; needs openingBalanceType" },
+          openingBalanceType: { type: "string", enum: ["Dr", "Cr"], description: "Side of the opening balance" },
           mailingName: {
             type: "string",
             description: "Optional mailing name"
@@ -530,60 +424,24 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
     },
     {
       name: "tally_get_ledger_vouchers",
-      description: "Get detailed voucher transactions for a specific ledger account with explosion of counter-ledgers and date filtering.",
+      description: "Statement of one ledger: date, opposite account, debit and credit for each entry, with totals. For Master IDs or narrations use tally_find_vouchers with ledgerName.",
       inputSchema: {
         type: "object",
         properties: {
-          ledgerName: {
-            type: "string",
-            description: "Name of the ledger in Tally (e.g. 'INPUT CGST', 'OUTPUT CGST', 'Cash')"
-          },
-          fromDate: {
-            type: "string",
-            description: "Optional start date in YYYYMMDD format (e.g. '20250401')"
-          },
-          toDate: {
-            type: "string",
-            description: "Optional end date in YYYYMMDD format (e.g. '20250430')"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional target company name"
-          }
+          ledgerName: { type: "string", minLength: 1, description: "Exact ledger name" },
+          fromDate: { type: "string", description: "Start date, YYYYMMDD" },
+          toDate: { type: "string", description: "End date, YYYYMMDD" },
+          limit: { type: "integer", minimum: 1, maximum: 2000, description: "Rows per reply (default 200)" },
+          offset: { type: "integer", minimum: 0, description: "Rows to skip; use nextOffset from the previous reply" },
+          companyName: { type: "string", description: "Company, if several are open" }
         },
         required: ["ledgerName"]
       }
     },
     {
-      name: "tally_get_vouchers_by_type",
-      description: "Get all vouchers of a specific voucher type (e.g. 'Journal', 'Sales', 'Purchase', 'Payment', 'Receipt') for a date range.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          voucherType: {
-            type: "string",
-            description: "Name of the voucher type in Tally (e.g. 'Journal', 'Purchase', 'Sales')"
-          },
-          fromDate: {
-            type: "string",
-            description: "Optional start date in YYYYMMDD format (e.g. '20250401')"
-          },
-          toDate: {
-            type: "string",
-            description: "Optional end date in YYYYMMDD format (e.g. '20250430')"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional target company name"
-          }
-        },
-        required: ["voucherType"]
-      }
-    },
-    {
       name: "tally_post_gst_closing_batch",
       description:
-        "Post the complete standard 4-voucher month-end GST closing batch into TallyPrime (1: Eligible ITC Claim, 2: Inward RCM Accrual, 3: Output Tax Set-off, 4: Statutory Cash Settlement).",
+        "Post the complete standard 4-voucher month-end GST closing batch into TallyPrime (1: Eligible ITC Claim, 2: Inward RCM Accrual, 3: Output Tax Set-off, 4: Statutory Cash Settlement). Give the credit used for each tax head explicitly, including 0; an omitted CGST or SGST credit is taken as the full liability. Use dryRun first.",
       inputSchema: {
         type: "object",
         properties: {
@@ -622,6 +480,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
               cgst: { type: "number" },
               sgst: { type: "number" },
               igst: { type: "number" },
+              paidViaCreditIgst: { type: "number" },
               paidViaCreditCgst: { type: "number" },
               paidViaCreditSgst: { type: "number" },
               cashTaxPayable: { type: "number" }
@@ -642,63 +501,16 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
           companyName: {
             type: "string",
             description: "Optional target company name in Tally"
-          }
+          },
+          dryRun: { type: "boolean", description: "Preview the vouchers without posting" }
         },
         required: ["monthDate", "monthName", "itcClaim", "outputSetOff"]
       }
     },
     {
-      name: "tally_delete_voucher",
-      description: "Delete an existing voucher in TallyPrime by its Master ID and Date.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          masterId: {
-            type: "string",
-            description: "The Master ID of the voucher to delete (e.g. '555')"
-          },
-          date: {
-            type: "string",
-            description: "Date of the voucher in YYYYMMDD format (e.g. '20251031')"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional specific company name"
-          }
-        },
-        required: ["masterId", "date"]
-      }
-    },
-    {
-      name: "tally_post_gst_month_closing",
-      description: "Post GST closing journals from a GSTR-3B payload. Validates the complete plan first, verifies balances, stops on failure, and reports partial results. This operation is not transactional.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          companyName: {
-            type: "string",
-            description: "TallyPrime company name"
-          },
-          periodDate: {
-            type: "string",
-            description: "Posting date for month-end in YYYYMMDD format (e.g. '20250531')"
-          },
-          monthName: {
-            type: "string",
-            description: "Month name (e.g. 'May 2025')"
-          },
-          gstr3bPayload: {
-            type: "object",
-            description: "The complete result object from chrome_fetch_gstr3b_period (contains gstr3b and table61Matrix)"
-          }
-        },
-        required: ["companyName", "periodDate", "monthName", "gstr3bPayload"]
-      }
-    },
-    {
       name: "tally_execute_tdl_xml",
       description:
-        "Run a custom read-only XML/TDL export. Use { xmlPayload: '<ENVELOPE>...</ENVELOPE>' }; tdlXml and xml are also accepted. XML export format is supplied when omitted. Imports must use native mutation tools.",
+        "Run a custom read-only XML/TDL export. Use { xmlPayload: '<ENVELOPE>...</ENVELOPE>' }; tdlXml and xml are also accepted, and one of them is required. Only for reports the other tools do not cover; imports are refused. Long replies are cut to maxChars.",
       inputSchema: {
         type: "object",
         properties: {
@@ -707,6 +519,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
             minLength: 1,
             description: "The raw XML string to post to TallyPrime"
           },
+          maxChars: { type: "integer", minimum: 1000, maximum: 1000000, description: "Longest reply (default 40000)" },
           tdlXml: {
             type: "string",
             minLength: 1,
@@ -874,7 +687,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
     },
     {
       name: "tally_delete_vouchers_batch",
-      description: "Delete multiple vouchers in a single batch call by their Master IDs and dates.",
+      description: "Delete one or more vouchers by Master ID and date. Every voucher is checked before the first is deleted; protected vouchers are refused.",
       inputSchema: {
         type: "object",
         properties: {
@@ -901,7 +714,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
     {
       name: "tally_alter_voucher",
       description:
-        "Alter a verified existing voucher in place. Alternatively supply ledgerReplacementBatch for up to 100 explicitly selected simple Journal credit-ledger replacements, with Alter ID preconditions and balance reconciliation. Batch mode previews by default. Protected vouchers are refused; no delete-and-recreate fallback is used.",
+        "Alter a verified existing voucher in place: masterId, date and voucherType are required. Alternatively supply only ledgerReplacementBatch for up to 100 explicitly selected simple Journal credit-ledger replacements, with Alter ID preconditions and balance reconciliation. Batch mode previews by default. Protected vouchers are refused; no delete-and-recreate fallback is used.",
       inputSchema: {
         type: "object",
         properties: {
@@ -1030,7 +843,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
     {
       name: "tally_get_ledger_monthly_summary",
       description:
-        "Get month-by-month financial summary (Debits, Credits, and Closing Balance) for any ledger account in TallyPrime.",
+        "Debit, credit and closing balance of one ledger for each month of a financial year (April to March).",
       inputSchema: {
         type: "object",
         properties: {
@@ -1041,7 +854,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
           financialYearStart: {
             type: "string",
             pattern: "^[1-9][0-9]{3}$",
-            description: "Starting year of financial year (e.g. '2025' for FY 2025-26, or '2026' for FY 2026-27). Defaults to current year."
+            description: "Starting year of financial year (e.g. '2025' for FY 2025-26, or '2026' for FY 2026-27). Defaults to the current financial year."
           },
           financialYear: {
             type: "string",
@@ -1057,133 +870,44 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
     },
     {
       name: "tally_get_ledger_balance",
-      description:
-        "Get instant snapshot balance (Closing Balance, Debit/Credit status, Opening Balance, Period Totals) of any ledger as of any date.",
+      description: "Opening, debit, credit and closing balance of one ledger as on a date. An unknown ledger is an error, not zero.",
       inputSchema: {
         type: "object",
         properties: {
-          ledgerName: {
-            type: "string",
-            description: "Exact name of the ledger (e.g. 'Cash', 'BALOT PHARMACEUTICALS PRIVATE LIMITED')"
-          },
-          asOnDate: {
-            type: "string",
-            description: "As on date in YYYYMMDD format (e.g. '20260331'). Defaults to today."
-          },
-          companyName: {
-            type: "string",
-            description: "Optional target company name"
-          }
+          ledgerName: { type: "string", minLength: 1, description: "Exact ledger name" },
+          asOnDate: { type: "string", description: "Date, YYYYMMDD (default: Tally's current date)" },
+          companyName: { type: "string", description: "Company, if several are open" }
         },
         required: ["ledgerName"]
       }
     },
     {
       name: "tally_find_vouchers",
-      description:
-        "Search and filter vouchers in TallyPrime by ledger, voucher type, date range, and narration keyword, returning structured records with Master IDs.",
+      description: "Find vouchers by any mix of date range, voucher type, ledger, narration text or stock item. With only dates it works as the day book. Returns Master IDs, the total amount of all matches, and one page of vouchers.",
       inputSchema: {
         type: "object",
         properties: {
-          ledgerName: {
-            type: "string",
-            description: "Optional ledger involved in the voucher"
-          },
-          voucherType: {
-            type: "string",
-            description: "Optional voucher type (e.g. 'Journal', 'Payment', 'Sales', 'Purchase')"
-          },
-          fromDate: {
-            type: "string",
-            description: "Start date in YYYYMMDD format (e.g. '20250401')"
-          },
-          toDate: {
-            type: "string",
-            description: "End date in YYYYMMDD format (e.g. '20260331')"
-          },
-          narrationContains: {
-            type: "string",
-            description: "Keyword in narration to filter by"
-          },
-          limit: {
-            type: "integer",
-            minimum: 1,
-            maximum: 5000,
-            description: "Optional maximum number of matching vouchers to return"
-          },
-          offset: {
-            type: "integer",
-            minimum: 0,
-            description: "Optional number of matching vouchers to skip"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional target company name"
-          }
+          fromDate: { type: "string", description: "Start date, YYYYMMDD" },
+          toDate: { type: "string", description: "End date, YYYYMMDD" },
+          voucherType: { type: "string", description: "Exact type, e.g. 'Journal' or 'Payment'" },
+          ledgerName: { type: "string", description: "Exact name of a ledger in the voucher" },
+          narrationContains: { type: "string", description: "Text in the narration" },
+          stockItemName: { type: "string", description: "Exact stock item name (not together with ledgerName)" },
+          limit: { type: "integer", minimum: 1, maximum: 5000, description: "Rows per reply (default 100)" },
+          offset: { type: "integer", minimum: 0, description: "Rows to skip; use nextOffset from the previous reply" },
+          companyName: { type: "string", description: "Company, if several are open" }
         }
       }
     },
     {
       name: "tally_select_company",
-      description:
-        "Select or switch the active default company in TallyPrime for subsequent tool operations, or inspect the currently selected company and all open companies.",
+      description: "Choose which open company the other tools use by default. The company must already be open in Tally.",
       inputSchema: {
         type: "object",
         properties: {
-          companyName: {
-            type: "string",
-            description: "The exact name of the company to set as default. If omitted, returns the current default and loaded companies."
-          }
-        }
-      }
-    },
-    {
-      name: "tally_find_vouchers_by_stock_item",
-      description: "Search and retrieve all vouchers containing a specific stock item across a date range.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          stockItemName: {
-            type: "string",
-            description: "Exact name of the stock item to search"
-          },
-          fromDate: {
-            type: "string",
-            description: "Start date in YYYYMMDD format (e.g. '20250401') or DD-MM-YYYY"
-          },
-          toDate: {
-            type: "string",
-            description: "End date in YYYYMMDD format (e.g. '20260331') or DD-MM-YYYY"
-          },
-          companyName: {
-            type: "string",
-            description: "Optional target company name"
-          }
+          companyName: { type: "string", minLength: 1, description: "Name of an open company" }
         },
-        required: ["stockItemName"]
-      }
-    },
-    {
-      name: "tally_get_stock_item_balance",
-      description:
-        "Get instant closing balance, closing rate, closing value, base units, and parent group for any stock item in TallyPrime.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          stockItemName: {
-            type: "string",
-            description: "Exact name of the stock item in Tally"
-          },
-          asOnDate: {
-            type: "string",
-            description: "Optional as-on date in YYYYMMDD format (e.g. '20260331'). Defaults to current date."
-          },
-          companyName: {
-            type: "string",
-            description: "Optional target company name"
-          }
-        },
-        required: ["stockItemName"]
+        required: ["companyName"]
       }
     },
     {
@@ -1339,7 +1063,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
     {
       name: "tally_get_contractor_audit_summary",
       description:
-        "Run a fast read-only contractor audit readiness summary: checks opening balance equality, negative Cash-in-Hand, Journal/Cash suspense concentration, statutory TDS/GST/Capital/Loan ledgers, and monthly voucher counts.",
+        "Audit readiness check for a contractor's books: opening balance difference, negative cash, bank balances, share of journals and cash-party vouchers, statutory ledgers present, and voucher counts by month.",
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -1379,6 +1103,12 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
     tool.annotations = tool.annotations ?? { readOnlyHint: readOnly, destructiveHint: !readOnly, idempotentHint: readOnly, openWorldHint: false };
     return [tool.name, schemaValidator.getValidator(tool.inputSchema)] as const;
   }));
+  // The Anthropic API rejects top-level unions, so Claude Code drops tools that publish them.
+  // Calls are still validated above against the full schema, including these rules.
+  const publishedTools = tools.map(tool => {
+    const { oneOf, anyOf, allOf, ...inputSchema } = tool.inputSchema;
+    return { ...tool, inputSchema };
+  });
   let mutationQueue = Promise.resolve();
   let shuttingDown = false;
   let activeCalls = 0;
@@ -1386,7 +1116,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
   let drainPromise: Promise<void> | undefined;
 
   server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return { tools };
+    return { tools: publishedTools };
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -1415,222 +1145,88 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
           if (!args.companyName) throw new Error("Select a companyName before writing; no company or multiple companies are open");
         }
       }
+      const comp = args.companyName || tallyClient.getDefaultCompany();
       switch (name) {
         case "tally_check_connection": {
-          const res = await tallyClient.checkConnection();
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify(res, null, 2)
-              }
-            ]
-          };
-        }
-
-        case "tally_get_companies": {
-          const xml = TdlTemplates.getCompaniesXml();
-          const { json, rawXml } = await tallyClient.sendXml(xml);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, companies: json?.ENVELOPE?.BODY?.DATA?.COLLECTION?.COMPANY || json }, null, 2)
-              }
-            ]
-          };
+          const { connected, activeCompany, loadedCompanies, rawResponse } = await tallyClient.checkConnection();
+          if (!connected) throw new Error(rawResponse);
+          return reply({ connected, activeCompany, loadedCompanies });
         }
 
         case "tally_get_ledgers": {
-          const { groupName, fromDate, toDate, companyName } = (args || {}) as {
-            groupName?: string;
-            fromDate?: string;
-            toDate?: string;
-            companyName?: string;
-          };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getLedgersXml(groupName, comp, { fromDate, toDate });
-          const { json } = await tallyClient.sendXml(xml);
-          const ledgers = normalizeLedgersResponse(json);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, count: ledgers.length, ledgers, raw: json }, null, 2)
-              }
-            ]
-          };
+          return reply({ success: true, ...await listLedgers(tallyClient, args, comp) });
         }
 
         case "tally_get_groups": {
-          const { companyName } = (args || {}) as { companyName?: string };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getGroupsXml(comp);
-          const { json } = await tallyClient.sendXml(xml);
-          const groups = normalizeGroupsResponse(json);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, count: groups.length, groups }, null, 2)
-              }
-            ]
-          };
+          const groups = await loadGroups(tallyClient, comp);
+          return reply({ success: true, count: groups.length, groups });
         }
 
         case "tally_get_stock_items": {
-          const { companyName } = (args || {}) as { companyName?: string };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getStockItemsXml(comp);
-          const { json } = await tallyClient.sendXml(xml);
-          const stockItems = normalizeStockItemsResponse(json);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, count: stockItems.length, stockItems }, null, 2)
-              }
-            ]
-          };
-        }
-
-        case "tally_get_daybook": {
-          const { fromDate, toDate, limit = 500, offset = 0, companyName } = (args || {}) as {
-            fromDate?: string;
-            toDate?: string;
-            limit?: number;
-            offset?: number;
-            companyName?: string;
-          };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getDaybookXml({ fromDate, toDate }, comp);
-          const { json } = await tallyClient.sendXml(xml);
-          const allVouchers = normalizeDaybookResponse(json);
-          const totalReturned = allVouchers.length;
-          const vouchers = allVouchers.slice(offset, offset + limit);
-          const truncated = offset + vouchers.length < totalReturned;
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, count: vouchers.length, totalReturned, truncated, offset, limit, vouchers }, null, 2)
-              }
-            ]
-          };
+          const { stockItemName, asOnDate, limit = 200, offset = 0 } = args;
+          if (!stockItemName) {
+            if (asOnDate) throw new Error("asOnDate needs a stockItemName");
+            const { json } = await tallyClient.sendXml(TdlTemplates.getStockItemsXml(comp));
+            const { slice, ...paging } = page(normalizeStockItemsResponse(json), limit, offset);
+            return reply({ success: true, ...paging, stockItems: slice });
+          }
+          const { rawXml } = await tallyClient.sendXml(TdlTemplates.getStockItemBalanceXml(stockItemName, asOnDate, comp));
+          const name = readTag(rawXml, "FNAME");
+          if (!name) throw new Error(`Stock item '${stockItemName}' was not found`);
+          const field = (tag: string) => readTag(rawXml, tag) ?? "";
+          return reply({ success: true, stockItemName: name, parentGroup: field("FPARENT"), baseUnits: field("FBASEUNITS"), openingBalance: field("FOPBAL"), closingBalance: field("FCLBAL"), closingRate: field("FCLRATE"), closingValue: field("FCLVAL") });
         }
 
         case "tally_get_trial_balance": {
-          const { fromDate, toDate, explode, includeOpening, includeTransactions, companyName } = (args || {}) as {
-            fromDate?: string;
-            toDate?: string;
-            explode?: boolean;
-            includeOpening?: boolean;
-            includeTransactions?: boolean;
-            companyName?: string;
-          };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getTrialBalanceXml({ fromDate, toDate, explode, includeOpening, includeTransactions }, comp);
-          const { json } = await tallyClient.sendXml(xml);
-          const parsed = parseTrialBalanceReport(json);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, ...parsed, report: json }, null, 2)
-              }
-            ]
-          };
+          const { limit = 300, offset = 0, ...options } = args;
+          const { rows, totals, differenceInOpeningBalances, groups } = await trialBalance(tallyClient, options, comp);
+          const groupNames = new Set(groups.map(group => group.name.toLowerCase()));
+          const compact = rows.map(({ name, ...amounts }) => ({ name, ...(groupNames.has(name.toLowerCase()) ? { group: true } : {}), ...Object.fromEntries(Object.entries(amounts).filter(([, amount]) => amount !== 0)) }));
+          const { slice, ...paging } = page(compact, limit, offset);
+          return reply({ success: true, totals, differenceInOpeningBalances, ...paging, rows: slice });
         }
 
         case "tally_get_balance_sheet": {
-          const { toDate, companyName } = (args || {}) as { toDate?: string; companyName?: string };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getBalanceSheetXml({ toDate }, comp);
-          const { json } = await tallyClient.sendXml(xml);
-          const parsed = parseBalanceSheetReport(json);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, ...parsed, report: json }, null, 2)
-              }
-            ]
-          };
+          const { json, rawXml } = await tallyClient.sendXml(TdlTemplates.getBalanceSheetXml({ toDate: args.toDate }, comp));
+          return reply({ success: true, ...parseBalanceSheetReport(json, rawXml, args.itemsPerGroup) });
         }
 
         case "tally_get_profit_and_loss": {
-          const { fromDate, toDate, companyName } = (args || {}) as {
-            fromDate?: string;
-            toDate?: string;
-            companyName?: string;
-          };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getProfitAndLossXml({ fromDate, toDate }, comp);
-          const { json } = await tallyClient.sendXml(xml);
-          const parsed = parseProfitAndLossReport(json);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, ...parsed, report: json }, null, 2)
-              }
-            ]
-          };
+          const { json, rawXml } = await tallyClient.sendXml(TdlTemplates.getProfitAndLossXml({ fromDate: args.fromDate, toDate: args.toDate }, comp));
+          return reply({ success: true, ...parseProfitAndLossReport(json, rawXml, args.itemsPerGroup) });
         }
 
         case "tally_get_voucher": {
-          const { voucherNumberOrGuid, masterId, companyName } = (args || {}) as {
-            voucherNumberOrGuid?: string;
-            masterId?: string | number;
-            companyName?: string;
-          };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getVoucherXml(masterId !== undefined ? String(masterId) : voucherNumberOrGuid!, comp, masterId !== undefined ? "masterId" : "any");
-          const { json } = await tallyClient.sendXml(xml);
-          const vchCol = json?.ENVELOPE?.BODY?.DATA?.COLLECTION?.VOUCHER || json?.ENVELOPE?.COLLECTION?.VOUCHER;
-          const nodes = Array.isArray(vchCol) ? vchCol : vchCol ? [vchCol] : [];
+          const { voucherNumberOrGuid, masterId, includeRaw } = args;
+          const { json } = await tallyClient.sendXml(TdlTemplates.getVoucherXml(masterId !== undefined ? String(masterId) : voucherNumberOrGuid, comp, masterId !== undefined ? "masterId" : "any"));
+          const nodes = asArray<any>(json?.ENVELOPE?.BODY?.DATA?.COLLECTION?.VOUCHER ?? json?.ENVELOPE?.COLLECTION?.VOUCHER);
           if (nodes.length > 1) throw new Error("Multiple vouchers match this lookup; use a unique masterId from tally_find_vouchers");
-          const vchNode = nodes[0];
-          const parsed = parseVoucherDetails(vchNode);
-          if (masterId !== undefined && parsed?.masterId !== String(masterId)) {
-            throw new Error(`Unable to verify exactly one voucher with Master ID ${masterId}`);
-          }
-
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  success: !!vchNode,
-                  voucher: parsed || vchNode || null,
-                  rawVoucher: vchNode || json
-                }, null, 2)
-              }
-            ]
-          };
+          if (!nodes.length) throw new Error(`No voucher matches '${masterId ?? voucherNumberOrGuid}'`);
+          const voucher = parseVoucherDetails(nodes[0])!;
+          if (masterId !== undefined && voucher.masterId !== String(masterId)) throw new Error(`Unable to verify exactly one voucher with Master ID ${masterId}`);
+          return reply({ success: true, voucher, ...(includeRaw ? { rawVoucher: nodes[0] } : {}) });
         }
 
         case "tally_create_voucher": {
           const result = await postVouchers(tallyClient, [args], args.companyName);
-          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result) }] };
         }
 
         case "tally_create_ledger": {
-          const input = args as any;
-          const targetComp = input.companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.createLedgerXml(input, targetComp);
-          const { rawXml, json } = await tallyClient.sendXml(xml);
-          const responseNode = json?.RESPONSE || json?.ENVELOPE?.BODY?.DATA || json;
+          const existing = (await tallyClient.sendXml(TdlTemplates.getLedgerBalanceXml(args.name, undefined, comp))).rawXml;
+          // Tally treats Create on an existing name as an alteration.
+          if (readTag(existing, "FNAME")) throw new Error(`Ledger '${readTag(existing, "FNAME")}' already exists; use tally_alter_ledger to change it`);
+          const { rawXml } = await tallyClient.sendXml(TdlTemplates.createLedgerXml(args, comp));
           const status = importResult(rawXml, "CREATED");
-          return {
-            isError: !status.success,
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ ...status, response: responseNode, rawXmlResponse: rawXml }, null, 2)
-              }
-            ]
+          if (!status.success) return reply({ ...status, rawResponse: rawXml.slice(0, 1000) }, true);
+          const ledger = await ledgerBalance(tallyClient, args.name, undefined, comp);
+          const expected = args.openingBalance ? (args.openingBalanceType === "Dr" ? -1 : 1) * moneyUnits(args.openingBalance) : 0;
+          const verification = {
+            openingMatches: Math.round(ledger.opening * 100) * (ledger.openingType === "Dr" ? -1 : 1) === expected || (expected === 0 && ledger.opening === 0),
+            parentMatches: ledger.parentGroup.toLowerCase() === args.parentGroup.trim().toLowerCase()
           };
+          const success = verification.openingMatches && verification.parentMatches;
+          return reply({ success, created: status.count, ledger, verification }, !success);
         }
 
         case "tally_create_group": {
@@ -1646,7 +1242,6 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
           if (!trimmedName) throw new Error("name is required");
           if (!trimmedParent) throw new Error("parentGroup is required");
 
-          const comp = input.companyName || tallyClient.getDefaultCompany();
           const beforeJson = (await tallyClient.sendXml(TdlTemplates.getGroupsXml(comp))).json;
           const existingGroups = normalizeGroupsResponse(beforeJson);
 
@@ -1677,7 +1272,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
                     dryRun: true,
                     group: { name: trimmedName, parentGroup: canonicalParent, isSubledger: Boolean(input.isSubledger) },
                     xmlPlan: xml
-                  }, null, 2)
+                  })
                 }
               ]
             };
@@ -1696,7 +1291,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
                     created: status.count,
                     importStatus: status,
                     rawXmlResponse: rawXml.slice(0, 1000)
-                  }, null, 2)
+                  })
                 }
               ]
             };
@@ -1721,50 +1316,17 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
                     found: true,
                     parentMatches: verifiedGroup.parent.toLowerCase() === canonicalParent.toLowerCase()
                   }
-                }, null, 2)
+                })
               }
             ]
           };
         }
 
         case "tally_get_ledger_vouchers": {
-          const { ledgerName, fromDate, toDate, companyName } = (args || {}) as {
-            ledgerName: string;
-            fromDate?: string;
-            toDate?: string;
-            companyName?: string;
-          };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getLedgerVouchersXml(ledgerName, fromDate, toDate, comp);
-          const { rawXml, json } = await tallyClient.sendXml(xml);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, ledgerName, report: json, rawXmlSnippet: rawXml.slice(0, 5000) }, null, 2)
-              }
-            ]
-          };
-        }
-
-        case "tally_get_vouchers_by_type": {
-          const { voucherType, fromDate, toDate, companyName } = (args || {}) as {
-            voucherType: string;
-            fromDate?: string;
-            toDate?: string;
-            companyName?: string;
-          };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getVouchersByTypeXml(voucherType, fromDate, toDate, comp);
-          const { rawXml, json } = await tallyClient.sendXml(xml);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, voucherType, report: json, rawXmlSnippet: rawXml.slice(0, 5000) }, null, 2)
-              }
-            ]
-          };
+          const { ledgerName, limit = 200, offset = 0 } = args;
+          const { entries, ...totals } = await ledgerStatement(tallyClient, ledgerName, args, comp);
+          const { slice, ...paging } = page(entries, limit, offset);
+          return reply({ success: true, ledgerName, ...totals, ...paging, entries: slice });
         }
 
         case "tally_post_gst_closing_batch": {
@@ -1773,88 +1335,22 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
             input.companyName = tallyClient.getDefaultCompany();
           }
           const vouchersToCreate = TdlTemplates.createGstClosingBatchVouchers(input);
+          if (input.dryRun) {
+            for (const voucher of vouchersToCreate) validateVoucher(voucher);
+            return reply({ success: true, dryRun: true, vouchers: vouchersToCreate });
+          }
           const result = await postVouchers(tallyClient, vouchersToCreate, args.companyName);
-          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
-        }
-
-        case "tally_delete_voucher": {
-          const input = args as any;
-          const result = await deleteVouchers(tallyClient, [{ masterId: input.masterId, date: input.date }], input.companyName || tallyClient.getDefaultCompany());
-          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
-        }
-
-        case "tally_post_gst_month_closing": {
-          const { companyName, periodDate, monthName, gstr3bPayload } = args as any;
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const gstr3b = gstr3bPayload?.gstr3b || gstr3bPayload;
-          const m61 = gstr3bPayload?.table61Matrix || {};
-
-          // Extract figures
-          const itc = gstr3b?.table4_eligible_itc || { cgst: 0, sgst: 0, igst: 0 };
-          const rcm = gstr3b?.table31d_inward_rcm || { cgst: 0, sgst: 0, igst: 0 };
-          const outward = gstr3b?.table31_outward_supplies || { cgst: 0, sgst: 0, igst: 0 };
-
-          const igstSetoff = (m61?.centralTax?.paidThroughItc?.igst || 0) + (m61?.stateTax?.paidThroughItc?.igst || 0) + (m61?.integratedTax?.paidThroughItc?.igst || 0);
-          const cgstSetoff = m61?.centralTax?.paidThroughItc?.cgst || outward.cgst || 0;
-          const sgstSetoff = m61?.stateTax?.paidThroughItc?.sgst || outward.sgst || 0;
-
-          const rcmCash = m61?.totals?.totalRcmCash || ((rcm.cgst || 0) + (rcm.sgst || 0) + (rcm.igst || 0));
-          const lateFeeCash = m61?.totals?.totalLateFeeCash || 0;
-          const interestCash = m61?.totals?.totalInterestCash || 0;
-          const totalCash = m61?.totals?.totalCashPaid || (rcmCash + lateFeeCash + interestCash);
-
-          const batchInput: any = {
-            companyName: comp,
-            monthDate: periodDate,
-            monthName,
-            itcClaim: {
-              cgst: itc.cgst || 0,
-              sgst: itc.sgst || 0,
-              igst: itc.igst || 0
-            },
-            rcmInward: (rcm.cgst > 0 || rcm.sgst > 0 || (rcm.igst || 0) > 0) ? {
-              cgst: rcm.cgst || 0,
-              sgst: rcm.sgst || 0,
-              igst: rcm.igst || 0,
-              totalRcmPayable: (rcm.cgst || 0) + (rcm.sgst || 0) + (rcm.igst || 0)
-            } : undefined,
-            outputSetOff: {
-              cgst: outward.cgst || 0,
-              sgst: outward.sgst || 0,
-              igst: outward.igst || 0,
-              paidViaCreditIgst: igstSetoff > 0 ? igstSetoff : undefined,
-              paidViaCreditCgst: cgstSetoff,
-              paidViaCreditSgst: sgstSetoff
-            },
-            cashSettlement: (totalCash > 0) ? {
-              rcmCash: rcmCash > 0 ? rcmCash : undefined,
-              lateFeeCgst: m61?.centralTax?.lateFee || 0,
-              lateFeeSgst: m61?.stateTax?.lateFee || 0,
-              interest: interestCash > 0 ? interestCash : undefined,
-              totalCash
-            } : undefined
-          };
-
-          const vouchersToCreate = TdlTemplates.createGstClosingBatchVouchers(batchInput);
-          const result = await postVouchers(tallyClient, vouchersToCreate, args.companyName);
-          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result) }] };
         }
 
         case "tally_execute_tdl_xml": {
-          const { xmlPayload } = (args || {}) as { xmlPayload: string };
+          const { xmlPayload, maxChars = 40000 } = args;
           const requestType = tallyClient.parseXmlString(xmlPayload)?.ENVELOPE?.HEADER?.TALLYREQUEST;
           if (!/^export(?: data)?$/i.test(String(requestType || "")) || /<(?:IMPORTDATA|REQUESTDATA)\b|\bACTION\s*=\s*["'](?:Create|Alter|Delete)/i.test(xmlPayload)) {
             throw new Error("Raw XML imports are refused; use the native voucher tools so validation and protection checks apply");
           }
-          const { rawXml, json } = await tallyClient.sendXml(xmlPayload);
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({ success: true, json, rawXml }, null, 2)
-              }
-            ]
-          };
+          const { rawXml } = await tallyClient.sendXml(xmlPayload);
+          return reply({ success: true, totalChars: rawXml.length, truncated: rawXml.length > maxChars, rawXml: rawXml.slice(0, maxChars) });
         }
 
         case "tally_create_distributed_vouchers": {
@@ -1863,20 +1359,20 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
 
         case "tally_undo_month_vouchers": {
           const result = await undoMonthVouchers(tallyClient, { ...args, companyName: (args as any)?.companyName || tallyClient.getDefaultCompany() });
-          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result) }] };
         }
 
         case "tally_delete_vouchers_batch": {
           const input = args as any;
           const result = await deleteVouchers(tallyClient, input.vouchers, input.companyName || tallyClient.getDefaultCompany());
-          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+          return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result) }] };
         }
 
         case "tally_alter_voucher": {
           if (args.ledgerReplacementBatch) {
             if (Object.keys(args).some(key => !["ledgerReplacementBatch", "companyName"].includes(key))) throw new Error("Do not mix batch and single-voucher arguments");
             const result = await replaceCreditLedgerBatch(tallyClient, args.companyName, args.ledgerReplacementBatch);
-            return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+            return { isError: !result.success, content: [{ type: "text", text: JSON.stringify(result) }] };
           }
           const {
             masterId,
@@ -1899,7 +1395,6 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
             throw new Error("Either entries or inventoryEntries must be provided");
           }
 
-          const comp = companyName || tallyClient.getDefaultCompany();
           const original = await getMutationTarget(tallyClient, masterId, date, comp);
           const alterXml = TdlTemplates.alterVoucherXml({
             masterId,
@@ -1932,272 +1427,40 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
                   entriesCount: entries?.length || 0,
                   inventoryCount: inventoryEntries?.length || 0,
                   status: success ? "UPDATED" : "FAILED",
-                  rawResponse: alterRes.slice(0, 1000)
-                }, null, 2)
+                  ...(success ? {} : { rawResponse: alterRes.slice(0, 1000) })
+                })
               }
             ]
           };
         }
 
         case "tally_get_ledger_monthly_summary": {
-          const { ledgerName, financialYearStart, companyName } = (args || {}) as any;
-          if (!ledgerName) throw new Error("ledgerName is required");
-
-          const fy = financialYearStart ? parseInt(financialYearStart, 10) : new Date().getFullYear();
-          const fromDate = `${fy}0401`;
-          const toDate = `${fy + 1}0331`;
-          const comp = companyName || tallyClient.getDefaultCompany();
-
-          const xml = TdlTemplates.getLedgerMonthlySummaryXml(ledgerName, fromDate, toDate, comp);
-          const { rawXml } = await tallyClient.sendXml(xml);
-
-          const periods = Array.from(rawXml.matchAll(/<DSPPERIOD>(.*?)<\/DSPPERIOD>/g)).map(m => m[1]);
-          const drs = Array.from(rawXml.matchAll(/<DSPDRAMTA>(.*?)<\/DSPDRAMTA>/g)).map(m => m[1]);
-          const crs = Array.from(rawXml.matchAll(/<DSPCRAMTA>(.*?)<\/DSPCRAMTA>/g)).map(m => m[1]);
-          const cls = Array.from(rawXml.matchAll(/<DSPCLAMTA>(.*?)<\/DSPCLAMTA>/g)).map(m => m[1]);
-
-          const summary = periods.map((p, i) => {
-            const dr = drs[i] ? Math.abs(parseFloat(drs[i].replace(/,/g, ""))) : 0;
-            const cr = crs[i] ? parseFloat(crs[i].replace(/,/g, "")) : 0;
-            const clRaw = cls[i] ? parseFloat(cls[i].replace(/,/g, "")) : 0;
-            return {
-              period: p,
-              debit: dr,
-              credit: cr,
-              closingBalance: Math.abs(clRaw),
-              balanceType: clRaw < 0 ? "Dr" : "Cr"
-            };
-          });
-
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  success: true,
-                  ledgerName,
-                  financialYear: `${fy}-${fy + 1}`,
-                  summary
-                }, null, 2)
-              }
-            ]
-          };
+          return reply({ success: true, ...await ledgerMonthlySummary(tallyClient, args.ledgerName, args.financialYearStart, comp) });
         }
 
         case "tally_get_ledger_balance": {
-          const { ledgerName, asOnDate, companyName } = (args || {}) as any;
-          if (!ledgerName) throw new Error("ledgerName is required");
-
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getLedgerBalanceXml(ledgerName, asOnDate, comp);
-          const { rawXml } = await tallyClient.sendXml(xml);
-
-          const parsedName = readTag(rawXml, "FNAME");
-          const parsedParent = readTag(rawXml, "FPARENT") ?? "";
-          const opStr = readTag(rawXml, "FOPBAL") ?? "0.00";
-          const clBalStr = readTag(rawXml, "FCLBAL") ?? "0.00";
-          const drStr = readTag(rawXml, "FDRTOT") ?? "0.00";
-          const crStr = readTag(rawXml, "FCRTOT") ?? "0.00";
-
-          const clVal = readBalance(rawXml) / 100;
-          const opVal = opStr === "" ? 0 : parseTallyMoney(opStr);
-          const drVal = drStr === "" ? 0 : Math.abs(parseTallyMoney(drStr));
-          const crVal = crStr === "" ? 0 : Math.abs(parseTallyMoney(crStr));
-
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  success: true,
-                  ledgerName: parsedName || ledgerName,
-                  parentGroup: parsedParent,
-                  asOnDate: asOnDate || "Current",
-                  openingBalance: opStr || "0.00",
-                  openingValue: opVal,
-                  openingType: opVal < 0 ? "Dr" : "Cr",
-                  closingBalance: clBalStr,
-                  closingValue: Math.abs(clVal),
-                  balanceType: clVal < 0 ? "Dr" : "Cr",
-                  debitTotal: drStr || "0.00",
-                  debitValue: drVal,
-                  creditTotal: crStr || "0.00",
-                  creditValue: crVal
-                }, null, 2)
-              }
-            ]
-          };
+          return reply({ success: true, asOnDate: args.asOnDate ?? "Tally's current date", ...await ledgerBalance(tallyClient, args.ledgerName, args.asOnDate, comp) });
         }
 
         case "tally_find_vouchers": {
-          const { ledgerName, voucherType, fromDate, toDate, narrationContains, limit, offset, companyName } = (args || {}) as any;
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.findVouchersXml({
-            ledgerName,
-            voucherType,
-            fromDate,
-            toDate,
-            narrationContains,
-            companyName: comp
-          });
-          const { rawXml } = await tallyClient.sendXml(xml);
-
-          const dates = readTagAll(rawXml, "FDATE");
-          const types = readTagAll(rawXml, "FVTYPE");
-          const vnos = readTagAll(rawXml, "FVNO");
-          const mids = readTagAll(rawXml, "FMID");
-          const amts = readTagAll(rawXml, "FAMT");
-          const narrs = readTagAll(rawXml, "FNARR");
-          const alterIds = readTagAll(rawXml, "FALTERID");
-          const parties = readTagAll(rawXml, "FPARTY");
-
-          const allVouchers = mids.map((m, i) => ({
-            masterId: m,
-            date: dates[i] ?? "",
-            voucherType: types[i] ?? "",
-            voucherNumber: vnos[i] ?? "",
-            amount: amts[i] ?? "",
-            narration: narrs[i] ?? "",
-            ...(alterIds.length === mids.length && alterIds[i] ? { alterId: alterIds[i] } : {}),
-            ...(parties.length === mids.length && parties[i] ? { partyLedgerName: parties[i] } : {})
-          }));
-
-          const totalMatched = allVouchers.length;
-          const start = offset ?? 0;
-          const vouchers = limit !== undefined
-            ? allVouchers.slice(start, start + limit)
-            : start > 0
-              ? allVouchers.slice(start)
-              : allVouchers;
-          const truncated = start + vouchers.length < totalMatched;
-
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  success: true,
-                  totalFound: totalMatched,
-                  totalMatched,
-                  count: vouchers.length,
-                  truncated,
-                  vouchers
-                }, null, 2)
-              }
-            ]
-          };
+          const { limit = 100, offset = 0 } = args;
+          const vouchers = await findVouchers(tallyClient, { ...args, companyName: comp });
+          const totalAmount = vouchers.reduce((total, voucher) => total + Math.round(voucher.amount * 100), 0) / 100;
+          const { slice, ...paging } = page(vouchers, limit, offset);
+          return reply({ success: true, totalAmount, ...paging, vouchers: slice });
         }
 
         case "tally_select_company": {
-          const { companyName } = (args || {}) as { companyName?: string };
-          if (companyName && companyName.trim()) {
-            tallyClient.setDefaultCompany(companyName.trim());
-          }
-          const conn = await tallyClient.checkConnection();
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify(
-                  {
-                    success: true,
-                    selectedCompany: tallyClient.getDefaultCompany(),
-                    loadedCompanies: conn.loadedCompanies
-                  },
-                  null,
-                  2
-                )
-              }
-            ]
-          };
-        }
-
-        case "tally_find_vouchers_by_stock_item": {
-          const { stockItemName, fromDate, toDate, companyName } = (args || {}) as any;
-          if (!stockItemName) throw new Error("stockItemName is required");
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.findVouchersByStockItemXml(stockItemName, fromDate, toDate, comp);
-          const { rawXml } = await tallyClient.sendXml(xml);
-
-          const dates = Array.from(rawXml.matchAll(/<FDATE>(.*?)<\/FDATE>/g)).map((m) => m[1]);
-          const types = Array.from(rawXml.matchAll(/<FVTYPE>(.*?)<\/FVTYPE>/g)).map((m) => m[1]);
-          const vnos = Array.from(rawXml.matchAll(/<FVNO>(.*?)<\/FVNO>/g)).map((m) => m[1]);
-          const mids = Array.from(rawXml.matchAll(/<FMID>(.*?)<\/FMID>/g)).map((m) => m[1]);
-          const amts = Array.from(rawXml.matchAll(/<FAMT>(.*?)<\/FAMT>/g)).map((m) => m[1]);
-          const narrs = Array.from(rawXml.matchAll(/<FNARR>(.*?)<\/FNARR>/g)).map((m) => m[1]);
-          const parties = Array.from(rawXml.matchAll(/<FPARTY>(.*?)<\/FPARTY>/g)).map((m) => m[1]);
-
-          const vouchers = mids.map((m, i) => ({
-            masterId: m,
-            date: dates[i],
-            voucherType: types[i],
-            voucherNumber: vnos[i],
-            amount: amts[i],
-            partyLedgerName: parties[i] || undefined,
-            narration: narrs[i]
-          }));
-
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify(
-                  {
-                    success: true,
-                    stockItemName,
-                    totalFound: vouchers.length,
-                    vouchers
-                  },
-                  null,
-                  2
-                )
-              }
-            ]
-          };
-        }
-
-        case "tally_get_stock_item_balance": {
-          const { stockItemName, asOnDate, companyName } = (args || {}) as any;
-          if (!stockItemName) throw new Error("stockItemName is required");
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const xml = TdlTemplates.getStockItemBalanceXml(stockItemName, asOnDate, comp);
-          const { rawXml } = await tallyClient.sendXml(xml);
-
-          const nameMatch = rawXml.match(/<FNAME>(.*?)<\/FNAME>/);
-          const parentMatch = rawXml.match(/<FPARENT>(.*?)<\/FPARENT>/);
-          const unitMatch = rawXml.match(/<FBASEUNITS>(.*?)<\/FBASEUNITS>/);
-          const opMatch = rawXml.match(/<FOPBAL>(.*?)<\/FOPBAL>/);
-          const clMatch = rawXml.match(/<FCLBAL>(.*?)<\/FCLBAL>/);
-          const rateMatch = rawXml.match(/<FCLRATE>(.*?)<\/FCLRATE>/);
-          const valMatch = rawXml.match(/<FCLVAL>(.*?)<\/FCLVAL>/);
-
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify(
-                  {
-                    success: true,
-                    stockItemName: nameMatch ? nameMatch[1] : stockItemName,
-                    parentGroup: parentMatch ? parentMatch[1] : "",
-                    baseUnits: unitMatch ? unitMatch[1] : "",
-                    asOnDate: asOnDate || "Current",
-                    openingBalance: opMatch ? opMatch[1] : "",
-                    closingBalance: clMatch ? clMatch[1] : "0",
-                    closingRate: rateMatch ? rateMatch[1] : "",
-                    closingValue: valMatch ? valMatch[1] : "0"
-                  },
-                  null,
-                  2
-                )
-              }
-            ]
-          };
+          const { connected, loadedCompanies = [], rawResponse } = await tallyClient.checkConnection();
+          if (!connected) throw new Error(rawResponse);
+          const selected = loadedCompanies.find(name => name.toLowerCase() === args.companyName.trim().toLowerCase());
+          if (!selected) throw new Error(`'${args.companyName}' is not open in Tally. Open companies: ${loadedCompanies.join(", ") || "none"}`);
+          tallyClient.setDefaultCompany(selected);
+          return reply({ success: true, selectedCompany: selected, loadedCompanies });
         }
 
         case "tally_alter_ledger": {
           const input = args as any;
-          const comp = input.companyName || tallyClient.getDefaultCompany();
           if (input.openingBalance !== undefined && input.openingBalanceType !== "Dr" && input.openingBalanceType !== "Cr") {
             throw new Error("openingBalanceType ('Dr' or 'Cr') is required when openingBalance is provided");
           }
@@ -2227,7 +1490,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
               content: [
                 {
                   type: "text",
-                  text: JSON.stringify({ success: true, dryRun: true, before, xmlPlan: alterXml }, null, 2)
+                  text: JSON.stringify({ success: true, dryRun: true, before, xmlPlan: alterXml })
                 }
               ]
             };
@@ -2241,7 +1504,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
               content: [
                 {
                   type: "text",
-                  text: JSON.stringify({ success: false, altered: status.count, before, importStatus: status, rawXmlResponse: alterRaw.slice(0, 1000) }, null, 2)
+                  text: JSON.stringify({ success: false, altered: status.count, before, importStatus: status, rawXmlResponse: alterRaw.slice(0, 1000) })
                 }
               ]
             };
@@ -2286,189 +1549,27 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
                   before,
                   after,
                   verification: { openingMatches, parentMatches }
-                }, null, 2)
+                })
               }
             ]
           };
         }
 
         case "tally_reclassify_ledger_batch": {
-          const comp = args.companyName || tallyClient.getDefaultCompany();
           const result = await reclassifyBankSuspenseBatch(tallyClient, comp, args);
           return {
             isError: !result.success,
             content: [
               {
                 type: "text",
-                text: JSON.stringify(result, null, 2)
+                text: JSON.stringify(result)
               }
             ]
           };
         }
 
         case "tally_get_contractor_audit_summary": {
-          const { fromDate, toDate, companyName } = (args || {}) as {
-            fromDate?: string;
-            toDate?: string;
-            companyName?: string;
-          };
-          const comp = companyName || tallyClient.getDefaultCompany();
-          const ledgersRes = await tallyClient.sendXml(
-            TdlTemplates.getLedgersXml(undefined, comp, { fromDate, toDate })
-          );
-          const vchRes = await tallyClient.sendXml(
-            TdlTemplates.getVoucherSummaryLightXml({ fromDate, toDate }, comp)
-          );
-          let tb: ReturnType<typeof parseTrialBalanceReport> = {
-            rows: [],
-            totals: { openingDr: 0, openingCr: 0, debit: 0, credit: 0, closingDr: 0, closingCr: 0 },
-            differenceInOpeningBalances: 0
-          };
-          try {
-            const tbRes = await tallyClient.sendXml(
-              TdlTemplates.getTrialBalanceXml(
-                { fromDate, toDate, includeOpening: true, includeTransactions: false, explode: false },
-                comp
-              )
-            );
-            tb = parseTrialBalanceReport(tbRes.json);
-          } catch {
-            // Fall back to ledger-level opening balance diff if Trial Balance report times out in TallyPrime 7.2
-          }
-
-          const ledgers = normalizeLedgersResponse(ledgersRes.json);
-          const vouchers = normalizeVoucherSummaryResponse(vchRes.json);
-
-          const openingDrPaise = ledgers.reduce((sum, l) => sum + (l.openingValue < 0 ? Math.round(Math.abs(l.openingValue) * 100) : 0), 0);
-          const openingCrPaise = ledgers.reduce((sum, l) => sum + (l.openingValue > 0 ? Math.round(l.openingValue * 100) : 0), 0);
-          const totalOpeningDr = openingDrPaise / 100;
-          const totalOpeningCr = openingCrPaise / 100;
-          const ledgerOpeningDiff = Math.round((openingCrPaise - openingDrPaise)) / 100;
-          const effectiveOpeningDiff = ledgerOpeningDiff !== 0 ? ledgerOpeningDiff : tb.differenceInOpeningBalances;
-
-          const cashLedgers = ledgers.filter(l => l.name.toLowerCase() === "cash" || l.parent.toLowerCase() === "cash-in-hand");
-          const primaryCash = cashLedgers.find(l => l.name.toLowerCase() === "cash") ?? cashLedgers[0];
-          const isNegativeCash = cashLedgers.some(l => l.closingValue > 0 && l.closingType === "Cr");
-
-          const byVoucherType: Record<string, number> = {};
-          const byMonth: Record<string, number> = {};
-          let journalCount = 0;
-          let cashPartyCount = 0;
-          for (const v of vouchers) {
-            const vType = v.voucherType || "Unknown";
-            byVoucherType[vType] = (byVoucherType[vType] || 0) + 1;
-            if (/^journal$/i.test(vType)) journalCount++;
-            if (v.partyLedgerName.toLowerCase() === "cash") cashPartyCount++;
-            let ym = "Unknown";
-            if (/^\d{8}$/.test(v.date)) {
-              ym = `${v.date.slice(0, 4)}-${v.date.slice(4, 6)}`;
-            } else {
-              const m = /^\d{1,2}-([A-Za-z]{3})-(\d{2,4})$/.exec(v.date.trim());
-              if (m) {
-                const months: Record<string, string> = {
-                  jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
-                  jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12"
-                };
-                const mm = months[m[1].toLowerCase()];
-                const yyyy = m[2].length === 2 ? `20${m[2]}` : m[2];
-                if (mm) ym = `${yyyy}-${mm}`;
-              }
-            }
-            byMonth[ym] = (byMonth[ym] || 0) + 1;
-          }
-          const totalVouchers = vouchers.length;
-          const journalSharePct = totalVouchers > 0 ? Math.round((journalCount / totalVouchers) * 10000) / 100 : 0;
-
-          const matchLedgers = (patterns: RegExp[]) =>
-            ledgers.filter(l => patterns.some(p => p.test(l.name) || p.test(l.parent))).map(l => l.name);
-
-          const statutoryLedgers = {
-            tdsReceivable: (() => {
-              const matched = matchLedgers([/tds\s*(receivable|194|deducted|asset)/i]);
-              return { present: matched.length > 0, matchedLedgers: matched };
-            })(),
-            tdsPayable194C: (() => {
-              const matched = matchLedgers([/tds\s*(payable|194c|liability|duties)/i]);
-              return { present: matched.length > 0, matchedLedgers: matched };
-            })(),
-            gstLedgers: (() => {
-              const matched = matchLedgers([/\b(cgst|sgst|igst|gst|rcm)\b/i]);
-              return { present: matched.length > 0, matchedLedgers: matched };
-            })(),
-            contractReceipts: (() => {
-              const matched = matchLedgers([/contract\s*receipt|works?\s*contract|sales\s*account|direct\s*incomes/i]);
-              return { present: matched.length > 0, matchedLedgers: matched };
-            })(),
-            subcontractorCharges: (() => {
-              const matched = matchLedgers([/sub\s*-?\s*contract|labour|direct\s*expenses|works?\s*expense/i]);
-              return { present: matched.length > 0, matchedLedgers: matched };
-            })(),
-            capitalAccount: (() => {
-              const matched = matchLedgers([/capital\s*account|proprietor/i]);
-              return { present: matched.length > 0, matchedLedgers: matched };
-            })(),
-            loans: (() => {
-              const matched = matchLedgers([/loan|emi/i]);
-              return { present: matched.length > 0, matchedLedgers: matched };
-            })(),
-            drawings: (() => {
-              const matched = matchLedgers([/drawing/i]);
-              return { present: matched.length > 0, matchedLedgers: matched };
-            })()
-          };
-
-          const auditFlags: string[] = [];
-          if (Math.abs(effectiveOpeningDiff) > 0.005) auditFlags.push("OPENING_IMBALANCE");
-          if (isNegativeCash) auditFlags.push("NEGATIVE_CASH_IN_HAND");
-          if (journalSharePct >= 75 && totalVouchers > 0) auditFlags.push("HIGH_JOURNAL_CONCENTRATION");
-          if (!statutoryLedgers.tdsReceivable.present || !statutoryLedgers.capitalAccount.present || !statutoryLedgers.contractReceipts.present) {
-            auditFlags.push("MISSING_STATUTORY_LEDGERS");
-          }
-
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  success: true,
-                  companyName: comp || "Active",
-                  period: { fromDate: fromDate || null, toDate: toDate || null },
-                  openingBalanceCheck: {
-                    totalOpeningDr,
-                    totalOpeningCr,
-                    openingDifference: effectiveOpeningDiff,
-                    isBalanced: Math.abs(effectiveOpeningDiff) <= 0.005,
-                    differenceInOpeningBalancesReport: tb.differenceInOpeningBalances
-                  },
-                  cashInHandCheck: {
-                    cashLedgerFound: Boolean(primaryCash),
-                    cashOpeningBalance: primaryCash?.openingValue ?? 0,
-                    cashClosingBalance: primaryCash?.closingValue ?? 0,
-                    cashClosingType: primaryCash?.closingType ?? "Dr",
-                    isNegativeCash
-                  },
-                  voucherSummary: {
-                    totalVouchers,
-                    byVoucherType,
-                    byMonth,
-                    journalCount,
-                    journalSharePct,
-                    cashPartyCount,
-                    blanketSuspenseFlag: journalSharePct >= 75 || cashPartyCount > 0
-                  },
-                  statutoryLedgers,
-                  ledgersSummary: {
-                    totalLedgers: ledgers.length,
-                    nonZeroLedgers: ledgers.filter(l => Math.abs(l.closingValue) > 0 || l.debitValue > 0 || l.creditValue > 0).length,
-                    bankAccounts: ledgers.filter(l => /bank/i.test(l.parent)).map(l => ({ name: l.name, closingValue: l.closingValue, closingType: l.closingType })),
-                    cashAccounts: cashLedgers.map(l => ({ name: l.name, closingValue: l.closingValue, closingType: l.closingType }))
-                  },
-                  trialBalanceTotals: tb.totals,
-                  auditFlags
-                }, null, 2)
-              }
-            ]
-          };
+          return reply({ success: true, ...await contractorAuditSummary(tallyClient, args, comp) });
         }
 
         default:

@@ -50,9 +50,9 @@ export async function postVouchers(client: TallyClient, vouchers: CreateVoucherI
   const results: any[] = [];
   for (const voucher of vouchers) {
     try {
-      const { rawXml, json } = await client.sendXml(TdlTemplates.createVoucherXml({ ...voucher, companyName }));
+      const { rawXml } = await client.sendXml(TdlTemplates.createVoucherXml({ ...voucher, companyName }));
       const status = importResult(rawXml, "CREATED");
-      results.push({ date: normalizeDate(voucher.date), voucherType: voucher.voucherType, narration: voucher.narration, voucherNumber: voucher.voucherNumber ?? null, masterId: status.lastVoucherId, ...status, response: json, rawXmlResponse: rawXml });
+      results.push({ date: normalizeDate(voucher.date), voucherType: voucher.voucherType, narration: voucher.narration, voucherNumber: voucher.voucherNumber ?? null, masterId: status.lastVoucherId, ...status, ...(status.success ? {} : { rawResponse: rawXml.slice(0, 1000) }) });
       if (!status.success) break;
       if (isAccounting) for (const entry of voucher.entries || []) {
         const signed = moneyUnits(Math.abs(entry.amount)) * ((entry.isDeemedPositive ?? (entry.amount >= 0)) ? -1 : 1);
@@ -68,7 +68,7 @@ export async function postVouchers(client: TallyClient, vouchers: CreateVoucherI
     try {
       const after = readBalance((await client.sendXml(TdlTemplates.getLedgerBalanceXml(ledgerName, asOnDate, companyName))).rawXml);
       const expected = before.get(ledgerName)! + change;
-      const matches = after === expected || Math.abs(after - before.get(ledgerName)!) === Math.abs(change);
+      const matches = after === expected;
       verification.push({ ledgerName, before: before.get(ledgerName)! / 100, after: after / 100, expected: expected / 100, matches });
     } catch (error) {
       verification.push({ ledgerName, matches: false, error: error instanceof Error ? error.message : String(error) });

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "tally-prime": {
+      "command": "node",
+      "args": [
+        "C:/Users/HP/Mohammed/mcp/packages/tally-server/dist/index.js"
+      ],
+      "env": {
+        "TALLY_HOST": "localhost",
+        "TALLY_PORT": "9000"
+      }
+    }
+  }
+}

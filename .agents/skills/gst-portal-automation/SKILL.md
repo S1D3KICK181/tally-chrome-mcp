@@ -1,75 +1,52 @@
 ---
 name: gst-portal-automation
 description: >-
-  Procedures and automated toolflows for GST Portal interactions via Chrome DevTools Protocol (CDP):
-  retrieving GSTR-3B return tiles, deep-extracting Table 6.1 Payment Matrix, handling dynamic popups/modals,
-  and posting accurate month-end GST closing journal voucher batches into TallyPrime.
+  How to read GSTR-3B from the Indian GST portal with the AI agent's own built-in browser
+  (summary tiles and the Table 6.1 payment table) and post the month-end GST closing journals
+  into TallyPrime. Use for month-end GST closing or when GSTR-3B figures are needed.
 ---
 
-# GST Portal Automation & Reconciliation Skill
+# GST Portal & Month-End Closing Skill
 
-This skill provides step-by-step procedures for AI agents to interact with the Indian GST Portal (`return.gst.gov.in`) via Chrome remote debugging and synchronize tax data into TallyPrime.
-
----
-
-## Chrome Remote Debugging Prerequisites
-
-- Google Chrome must be started with remote debugging enabled:
-  ```cmd
-  chrome.exe --remote-debugging-port=9222 --user-data-dir="C:\Users\HP\AppData\Local\Google\Chrome\User Data"
-  ```
-  Or using the workspace helper: `launch_chrome_debug.bat`.
-- The user must be authenticated on the GST Portal before automated extraction.
+Use your own built-in browser to read the portal (`return.gst.gov.in`), and the `tally-prime` MCP server to post into TallyPrime.
 
 ---
 
-## Native Tools Reference
+## 1. Rules
 
-| Operation | Tool Name | Description |
-| :--- | :--- | :--- |
-| **All-in-One Fetch** | `chrome_fetch_gstr3b_period` | End-to-end extraction: navigates dashboard, selects FY/quarter/period, opens GSTR-3B, dismisses modals, extracts summary & Table 6.1 matrix, and returns to dashboard. |
-| **GSTR-3B Summary** | `chrome_extract_gstr3b_data` | Extracts Table 3.1 (Outward Tax), Table 4 (Eligible ITC), Table 5.1 (Late Fee/Interest), and Table 6.1 (Summary Cash & Credit). |
-| **Table 6.1 Matrix** | `chrome_extract_table61_matrix` | Deep-extracts ITC set-off breakdown (IGST/CGST/SGST), RCM cash, late fees, and interest per tax head. |
-| **Dismiss Modals** | `chrome_dismiss_modals` | Dismisses blocking dialogs, warning popups, or backdrops. |
-| **Smart Extract** | `chrome_smart_extract` | Extracts structured inputs, dropdowns, buttons, cards, and tables without raw script injection. |
-| **Key Press** | `chrome_press_key` | Presses keys (Enter, Tab, Escape, etc.) with optional modifiers. |
-| **Wait for Selector** | `chrome_wait_for_selector` | Waits for asynchronous AJAX UI updates. |
-| **Post Closing Batch** | `tally_post_gst_closing_batch` | Posts the 4-step closing journal voucher batch into TallyPrime based on extracted matrix data. |
+- **Read only.** On the portal, never click `SAVE`, `SUBMIT`, `PROCEED TO FILE`, `MAKE PAYMENT`, `OFFSET LIABILITY` or `FILE`.
+- **The user signs in.** Ask them to log in and solve the CAPTCHA in the browser. Never enter their password or a CAPTCHA. If the page shows `Access Denied` or the login screen, stop and ask them to sign in again.
+- **Never guess a figure.** If a value cannot be read, say so. Do not treat it as 0.
 
----
+## 2. Read GSTR-3B
 
-## Standard GST Closing Voucher Structure (4 Steps)
+1. Go to `Services > Returns > Returns Dashboard` using the portal's own menus. Opening the dashboard address directly can end the session.
+2. Choose the financial year, quarter and month, click `SEARCH`, then `VIEW GSTR3B`.
+3. Close any information dialog before reading.
+4. Check that the GSTIN, financial year and return period printed on the page are the ones wanted.
+5. From the summary tiles, record IGST, CGST and SGST for:
+   - **3.1** Tax on outward supplies
+   - **4** Eligible ITC
+   - **5.1** Interest and late fee
+6. Open **6.1 Payment of tax**. This table is the authority for what was paid. For each tax head record: ITC used (IGST, CGST, SGST columns), tax paid in cash, reverse-charge tax paid in cash, interest paid and late fee paid. Reverse charge is not on the summary tiles.
+7. Read the figures as page text where possible, not from a screenshot, and keep the paise.
+8. Check: ITC used + tax paid in cash = tax payable, for every head. If it does not agree, read the table again.
 
-Each month-end closing consists of 4 distinct journal vouchers dated on the last calendar day of the return month:
+## 3. Post the closing in TallyPrime
 
-### Entry 1: Table 4 Eligible ITC Recognition
-Recognizes input tax credits available for the month:
-- **Dr.** `Input IGST` (Table 4 ITC Integrated Tax)
-- **Dr.** `Input CGST` (Table 4 ITC Central Tax)
-- **Dr.** `Input SGST` (Table 4 ITC State Tax)
-- **Cr.** `GST Expense / Purchase Clearing` (Total ITC Available)
+Use `tally_post_gst_closing_batch`, dated the last day of the month. It creates up to four journals:
 
-### Entry 2: Table 6.1 ITC Set-off
-Offsets output tax liabilities using available electronic credit ledger balances:
-- **Dr.** `Output IGST / CGST / SGST`
-- **Cr.** `Input IGST / CGST / SGST` (per cross-utilization rules: IGST first against IGST, then CGST/SGST)
+| # | Debit | Credit | Source |
+| :--- | :--- | :--- | :--- |
+| 1. ITC claim | `Electronic Credit Ledger Igst / Cgst / Sgst` | `INPUT IGST / CGST / SGST` | Table 4 |
+| 2. Reverse charge | `INPUT IGST / CGST / SGST` | `RCM Payable` | Table 6.1, reverse-charge cash |
+| 3. Output set-off | `OUTPUT IGST / CGST / SGST` | `Electronic Credit Ledger ...`, `GST Payable` | Table 6.1 |
+| 4. Cash settlement | `RCM Payable`, late fees, interest | `Cash` | Table 6.1 |
 
-### Entry 3: Table 6.1 Cash Payment Settlement
-Records tax paid through cash ledger / bank:
-- **Dr.** `Output Tax / RCM Tax Payable` (RCM Cash amount)
-- **Dr.** `Interest on GST` (Table 6.1 Interest paid)
-- **Dr.** `Late Fee on GST` (Table 6.1 Late fee paid)
-- **Cr.** `Electronic Cash Ledger` / `Bank Account`
+1. Check with `tally_find_vouchers` (`voucherType: "Journal"`, that month) that the closing has not already been posted.
+2. Note the current balances with `tally_get_ledger_balance`.
+3. Call the tool with `dryRun: true`. Give the credit used for every tax head, including 0: an omitted CGST or SGST credit is taken as the full liability.
+4. Show the user the vouchers. Post without `dryRun` once they agree.
+5. Check the `verification` in the reply. If posting stopped part-way, look at what was created before trying again.
 
-### Entry 4: RCM Input Tax Credit Reclaim
-Claims ITC on tax paid under reverse charge mechanism:
-- **Dr.** `Input CGST / SGST` (RCM amount paid in cash)
-- **Cr.** `RCM Tax Paid / Clearing`
-
----
-
-## Best Practices & Troubleshooting
-
-1. **Modal Blocking:** The GST portal frequently displays informational dialogs (e.g. "Auto-drafted details", "Save request"). Always call `chrome_dismiss_modals` or use `chrome_press_key` with `"Escape"` before attempting element clicks.
-2. **Tab Selection:** If multiple tabs are open, use `chrome_list_tabs` to confirm the tab index containing `return.gst.gov.in`.
-3. **Number Formatting:** Portal figures may contain commas and currency symbols. The native tools `chrome_extract_table61_matrix` and `chrome_fetch_gstr3b_period` automatically sanitize and parse these into standard floating-point numbers.
+See [GST_CLOSING_WORKFLOW.md](../../../GST_CLOSING_WORKFLOW.md) for the accounting behind each voucher.

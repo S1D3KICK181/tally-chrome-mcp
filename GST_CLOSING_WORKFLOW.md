@@ -9,7 +9,7 @@ This guide documents the complete accounting architecture, GST Portal data extra
 2. [The Standard 4-Voucher Month-End Closing Lifecycle](#2-the-standard-4-voucher-month-end-closing-lifecycle)
 3. [GSTR-3B to Tally Ledger Mapping Matrix](#3-gstr-3b-to-tally-ledger-mapping-matrix)
 4. [TallyPrime Double-Entry XML Specifications](#4-tallyprime-double-entry-xml-specifications)
-5. [GST Portal Navigation & CDP Best Practices](#5-gst-portal-navigation--cdp-best-practices)
+5. [Reading the GST Portal](#5-reading-the-gst-portal)
 6. [MCP Tooling Reference](#6-mcp-tooling-reference)
 7. [Step-by-Step Execution Playbook for Any Month / Quarter](#7-step-by-step-execution-playbook-for-any-month--quarter)
 8. [Historical Reference: FY 2025-26 (Q1 & Q2 Complete Register)](#8-historical-reference-fy-2025-26-q1--q2-complete-register)
@@ -20,16 +20,15 @@ This guide documents the complete accounting architecture, GST Portal data extra
 
 ```mermaid
 flowchart TD
-    A[GST Portal - Chrome CDP] -->|Extract Table 3.1, 4, 5.1, 6.1| B[MCP Chrome Bridge]
-    B -->|Normalized Financial JSON| C[Agent / Automation Engine]
+    A[GST Portal] -->|Read Table 3.1, 4, 5.1, 6.1| C[Agent with its own browser]
     C -->|Calculate 4 Closing Entries| D[MCP Tally Bridge]
     D -->|Post TDL XML via HTTP Port 9000| E[TallyPrime Company Ledger]
     E -->|Balanced Balance Sheet & Duties| F[Reconciled Accounts]
 ```
 
-* **GST Portal (Chrome)**: Source of truth for filed GSTR-3B tax figures (Eligible ITC, Inward RCM, Outward Tax Liability, Set-off via ITC, and Cash Paid).
+* **GST Portal**: Source of truth for filed GSTR-3B tax figures (Eligible ITC, Inward RCM, Outward Tax Liability, Set-off via ITC, and Cash Paid).
 * **TallyPrime (Port 9000)**: Target accounting software holding `INPUT`, `OUTPUT`, `Electronic Credit Ledger`, `RCM Payable`, and `Cash` accounts.
-* **MCP Bridge (`@mcp-bridge/chrome-server` & `@mcp-bridge/tally-server`)**: The bidirectional interface handling automated extraction, calculation, and posting.
+* **Agent**: Reads the portal with its built-in browser, calculates the entries, and posts them through `@mcp-bridge/tally-server`.
 
 ---
 
@@ -186,19 +185,14 @@ When posting vouchers to TallyPrime over XML HTTP (Port 9000), strict TDL format
 
 ---
 
-## 5. GST Portal Navigation & CDP Best Practices
+## 5. Reading the GST Portal
 
-1. **SPA Session Preservation:**
-   * Do **NOT** use `page.goto('https://return.gst.gov.in/returns/auth/dashboard')` from external domains. Direct cross-origin navigation resets Angular session state causing `Access Denied`.
-   * Use in-page UI buttons (`RETURN DASHBOARD`, `FILE RETURNS`, or header navigation `Dashboard > Returns`) to transition between screens seamlessly.
+Use the AI agent's built-in browser. The [`gst-portal-automation`](.agents/skills/gst-portal-automation/SKILL.md) skill has the full steps.
 
-2. **Popup Modal Dismissal:**
-   * GSTR-3B displays informational modals on opening (e.g. system generated summaries).
-   * Call `chrome_dismiss_modals` (or simulate `Escape` key + close buttons) before reading tiles.
-
-3. **Re-authentication Workflow:**
-   * If session times out, navigate to `https://services.gst.gov.in/services/login`.
-   * Pre-fill `#username`, screenshot `#imgCaptcha` for the user, and resume upon confirmation.
+1. **Signing in:** The user signs in and solves the CAPTCHA. The agent never enters either.
+2. **Keeping the session:** Move between screens with the portal's own buttons (`RETURN DASHBOARD`, `FILE RETURNS`, or `Dashboard > Returns`). Opening `https://return.gst.gov.in/returns/auth/dashboard` directly can end in `Access Denied`.
+3. **Pop-ups:** GSTR-3B shows information dialogs on opening. Close them before reading the tiles.
+4. **Checking the period:** Confirm the GSTIN, financial year and month printed on the page before using any figure.
 
 ---
 
@@ -216,15 +210,9 @@ When posting vouchers to TallyPrime over XML HTTP (Port 9000), strict TDL format
     "cashSettlement": { "rcmCash": 864.0, "lateFeeCgst": 100.0, "lateFeeSgst": 100.0, "interest": 2.0, "totalCash": 1066.0 }
   }
   ```
-* `tally_get_vouchers_by_type`: Query all vouchers of a type (e.g. `voucherType: "Journal"`) for a date range (`fromDate`, `toDate`).
+* `tally_find_vouchers`: Query vouchers of a type (e.g. `voucherType: "Journal"`) for a date range (`fromDate`, `toDate`).
 * `tally_get_ledger_vouchers`: Get detailed transactions for a specific ledger (`ledgerName: "INPUT CGST"`).
 * `tally_execute_tdl_xml`: Send raw custom TDL XML queries to Tally.
-
-### In `@mcp-bridge/chrome-server`:
-* `chrome_extract_gstr3b_data`: Directly extracts normalized financial numbers from open GSTR-3B summary.
-* `chrome_extract_tables`: Extracts all HTML tables/grids on the page into structured JSON.
-* `chrome_click_by_text`: Clicks any button or panel matching target visible text.
-* `chrome_dismiss_modals`: Closes any open dialogs or overlays.
 
 ---
 
@@ -232,19 +220,19 @@ When posting vouchers to TallyPrime over XML HTTP (Port 9000), strict TDL format
 
 To close any future month (e.g., October 2025, November 2025, etc.):
 
-1. **Open & Navigate Chrome to GSTR-3B:**
+1. **Open GSTR-3B in the agent's browser:**
    * In Returns Dashboard, select **Financial Year**, **Quarter**, and **Month**.
    * Click **`SEARCH`** $\rightarrow$ Click **`VIEW GSTR3B`**.
 2. **Extract GSTR-3B Figures:**
-   * Call `chrome_extract_gstr3b_data` or read tiles:
+   * Read the summary tiles, then open Table 6.1. If a figure cannot be read, stop and ask; never enter it as 0:
      * $T_4$ = Table 4 Eligible ITC (`CGST`, `SGST`, `IGST`).
-     * $RCM$ = Table 3.1(d) Inward Reverse Charge.
+     * $RCM$ = Table 3.1(d) Inward Reverse Charge (not on the tiles; use the reverse-charge cash column of Table 6.1).
      * $Out$ = Table 6.1 Set-off via ITC.
      * $Cash$ = Table 6.1 Cash Paid (Breakdown of RCM + Late Fees + Interest).
 3. **Execute Batch Posting in Tally:**
-   * Call `tally_post_gst_closing_batch` with the extracted numbers.
+   * Call `tally_post_gst_closing_batch` with the extracted numbers and `dryRun: true`, check the vouchers, then post. Give each set-off explicitly, including 0.
 4. **Verify Ledger Balances in Tally:**
-   * Call `tally_get_vouchers_by_type` for the month date range.
+   * Call `tally_find_vouchers` with `voucherType: "Journal"` for the month date range.
    * Confirm that `Duties & Taxes` and `Cash` match the return exactly with 0 discrepancy.
 
 ---
@@ -303,4 +291,4 @@ To close any future month (e.g., October 2025, November 2025, etc.):
 | **V48** | 31-Mar-2026 | Mar 2026 | Cash Payment | `RCM (₹864)` | `Cash (₹864)` | ₹864.00 |
 
 ---
-*Generated & maintained by the Antigravity Tally-Chrome MCP Automation Bridge.*
+*Generated & maintained by the TallyPrime MCP server project.*

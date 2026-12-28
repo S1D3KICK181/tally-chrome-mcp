@@ -1,6 +1,6 @@
-# TallyPrime & Google Chrome MCP Servers
+# TallyPrime MCP Server
 
-Modular [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers that bridge AI assistant access to **TallyPrime** (via XML / TDL Server) and **Google Chrome** (via Chrome DevTools Protocol / Remote Debugging Port).
+A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server that connects AI agents such as Claude Code, Antigravity and Codex to **TallyPrime** (via its XML / TDL server).
 
 ---
 
@@ -9,24 +9,16 @@ Modular [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) servers
 ```text
 mcp/
 ├── packages/
-│   ├── tally-server/              # TallyPrime MCP Server (HTTP XML / TDL)
-│   │   ├── src/
-│   │   │   ├── tally-client.ts    # XML parser, builder & HTTP client
-│   │   │   ├── tdl-templates.ts   # Pre-built TDL / XML reports & vouchers
-│   │   │   ├── tools.ts           # MCP tool registrations
-│   │   │   └── index.ts           # Server entry point (stdio)
-│   │   ├── package.json
-│   │   └── tsconfig.json
-│   │
-│   └── chrome-server/             # Google Chrome MCP Server (CDP / Puppeteer)
+│   └── tally-server/              # TallyPrime MCP Server (HTTP XML / TDL)
 │       ├── src/
-│       │   ├── chrome-client.ts   # Puppeteer-core CDP manager
+│       │   ├── tally-client.ts    # XML parser, builder & HTTP client
+│       │   ├── tdl-templates.ts   # Pre-built TDL / XML reports & vouchers
+│       │   ├── reports.ts         # Read-only report queries and parsers
 │       │   ├── tools.ts           # MCP tool registrations
 │       │   └── index.ts           # Server entry point (stdio)
 │       ├── package.json
 │       └── tsconfig.json
 │
-├── launch_chrome_debug.bat        # 1-Click launcher for Chrome with Debugging Port 9222
 ├── mcp_config.example.json        # MCP server configuration snippet for Antigravity
 ├── package.json                   # Root monorepo configuration
 ├── tsconfig.json
@@ -37,7 +29,7 @@ mcp/
 
 ## 🚀 Quick Start & Setup
 
-### 1. Build the Servers
+### 1. Build the Server
 
 From the root `mcp` folder:
 ```powershell
@@ -66,29 +58,9 @@ npm run build
 
 ---
 
-### 3. Setting Up Google Chrome (Remote Debugging)
-
-Chrome must be started with `--remote-debugging-port=9222`.
-
-#### Option A: Use the included batch script (Recommended)
-Double-click [launch_chrome_debug.bat](file:///C:/Users/HP/Mohammed/mcp/launch_chrome_debug.bat) or run:
-```powershell
-.\launch_chrome_debug.bat
-```
-
-#### Option B: Run via command line
-```powershell
-start chrome.exe --remote-debugging-port=9222 --user-data-dir="$env:TEMP\chrome-debug-profile"
-```
-
-> [!TIP]
-> You can verify Chrome debugging is active by visiting `http://127.0.0.1:9222/json/version`.
-
----
-
 ## ⚙️ Connecting to Antigravity
 
-Add the servers to your Antigravity global MCP config file at:
+Add the server to your Antigravity global MCP config file at:
 `C:\Users\HP\.gemini\config\mcp_config.json`
 
 ```json
@@ -103,16 +75,6 @@ Add the servers to your Antigravity global MCP config file at:
         "TALLY_HOST": "localhost",
         "TALLY_PORT": "9000"
       }
-    },
-    "chrome-debug": {
-      "command": "node",
-      "args": [
-        "C:\\Users\\HP\\Mohammed\\mcp\\packages\\chrome-server\\dist\\index.js"
-      ],
-      "env": {
-        "CHROME_HOST": "127.0.0.1",
-        "CHROME_PORT": "9222"
-      }
     }
   }
 }
@@ -120,39 +82,43 @@ Add the servers to your Antigravity global MCP config file at:
 
 ---
 
+## Connecting to Claude Code
+
+The project [`.mcp.json`](.mcp.json) registers the server. Its path is specific to this machine. Run `npm run build`, start Claude Code in this folder and approve the server. The skills are in `.claude/skills/`, a copy of `.agents/skills/`; change both together.
+
 ## Connecting to Codex CLI
 
-Codex uses the same standard stdio servers as Antigravity. A separate implementation is unnecessary. Both servers have been registered in this machine's Codex configuration. Restart Codex and run `/mcp` to load and inspect them; `codex mcp list` shows the saved registrations.
+Codex uses the same stdio server as Antigravity. Restart Codex and run `/mcp` to load and inspect it; `codex mcp list` shows the saved registrations.
 
 For another installation, run these commands from this workspace after `npm install` and `npm run build`, adjusting the absolute paths for that machine:
 
 ```powershell
 codex mcp add tally-prime --env TALLY_HOST=localhost --env TALLY_PORT=9000 -- node C:\Users\HP\Mohammed\mcp\packages\tally-server\dist\index.js
-codex mcp add chrome-debug --env CHROME_HOST=127.0.0.1 --env CHROME_PORT=9222 -- node C:\Users\HP\Mohammed\mcp\packages\chrome-server\dist\index.js
 codex mcp list
 ```
 
 The project [`.codex/config.toml`](.codex/config.toml) also supplies startup and tool timeouts when Codex loads this trusted project's configuration. Its paths are specific to this workspace. See the [official Codex MCP guide](https://developers.openai.com/codex/mcp/) for configuration scope and trust requirements.
 
-TallyPrime and Chrome are contacted only when their tools are called. Server startup and tool discovery do not require either application to be running. Set `companyName` on writes or use `tally_select_company` when several companies are loaded; `TALLY_COMPANY` can supply a server default.
+TallyPrime is contacted only when a tool is called. Server startup and tool discovery do not need it to be running. Set `companyName` on writes or use `tally_select_company` when several companies are loaded; `TALLY_COMPANY` can supply a server default.
 
 ## Reliability and data protection
 
-- Arguments are checked against the published tool schemas; unknown argument names are errors. The Tally read tools accept the documented agy-cli aliases below. Both servers advertise read/write annotations and initialization instructions.
+- Arguments are checked against the published tool schemas; unknown argument names are errors. The Tally read tools accept the documented agy-cli aliases below. The server advertises read/write annotations and initialization instructions.
 - Every XML-parsed export explicitly requests `$$SysName:XML`, including custom reports that omit `SVEXPORTFORMAT`. Responses are still validated so a failed export cannot appear as an empty successful report.
 - Accounting voucher creation checks balanced entries, calendar dates, currency precision, and the workspace cash limit. Distributed batches require unique amounts and unoccupied working days; a crowded month or failed query aborts planning.
 - Accounting batches read balances before and after posting. Distributed posting retrieves real voucher IDs and reports partial acceptance and reconciliation failures. A single Tally XML envelope is not a transaction; inspect results before retrying.
 - Delete and alter tools retrieve the voucher by its actual Master ID and verify its date. Voucher **#134 dated 31-May-2025** is protected across these tools. Alteration uses an in-place request and never deletes the original as a fallback.
 - Month undo first supports a `dryRun` preview, then requires explicit `masterIds` for deletion. Select only generated vouchers belonging to the requested operation; a ledger/month query alone does not establish ownership. Manually edited vouchers must be excluded.
-- Raw XML imports are refused; use the native mutation tools. Chrome rejects unknown or ambiguous tab identifiers, and tab listing and selection use the same ordering and stable IDs.
+- Tally answers one request at a time and keeps working on a request after the server stops waiting. After a timeout, the server sends nothing more until Tally responds again. Reports avoid asking for every ledger's balance at once, which can freeze Tally.
+- Raw XML imports are refused; use the native mutation tools.
 
-These checks do not make operations across separate MCP processes or external Tally users transactional. Inventory invoice balance reconciliation and live GST portal extraction still require validation against the actual company and portal. The automated suite uses mocked business systems and does not post to live books.
+These checks do not make operations across separate MCP processes or external Tally users transactional. Inventory invoice balance reconciliation still requires validation against the actual company. The automated suite uses mocked business systems and does not post to live books.
 
 ### agy-cli argument compatibility
 
 After rebuilding with `npm run build`, restart agy-cli or reconnect its `tally-prime` MCP server to load the updated JavaScript and tool schemas. An already-running Node process keeps the previous implementation.
 
-For custom XML queries, use `xmlPayload`; `tdlXml` and `xml` are accepted as aliases. The server supplies the XML export format when absent. An explicit non-XML format is rejected because this tool returns parsed XML. For ledger monthly summaries, prefer `financialYearStart: "2025"`; `financialYear: "2025-2026"` and `financialYear: "2025-26"` select the same April 2025–March 2026 period. Conflicting aliases fail before contacting Tally.
+For custom XML queries, use `xmlPayload`; `tdlXml` and `xml` are accepted as aliases. The server supplies the XML export format when absent. An explicit non-XML format is rejected. The reply holds the XML itself, cut to `maxChars`. For ledger monthly summaries, prefer `financialYearStart: "2025"`; `financialYear: "2025-2026"` and `financialYear: "2025-26"` select the same April 2025–March 2026 period. Conflicting aliases fail before contacting Tally.
 
 For voucher details, `tally_get_voucher` accepts `masterId: 18248` or `masterId: "18248"` for an exact ID lookup. `voucherNumberOrGuid` continues to support voucher numbers, GUIDs and legacy ID searches. Supply one selector. Explicit Master IDs are verified against the response, and ambiguous results fail instead of silently returning the first voucher.
 
@@ -187,55 +153,45 @@ The raw XML tool also tolerates up to three accidentally nested `Arguments` enve
 
 | Tool Name | Description | Key Arguments |
 | :--- | :--- | :--- |
-| `tally_check_connection` | Verify TallyPrime connection & get active company | None |
-| `tally_get_companies` | List all open/loaded companies in Tally | None |
-| `tally_get_ledgers` | Get ledgers with closing balances and details | `groupName`, `companyName` |
-| `tally_get_groups` | Get all account groups | `companyName` |
-| `tally_get_stock_items` | Get inventory stock items, units, rates & balances | `companyName` |
-| `tally_get_daybook` | Get Day Book vouchers for date / date range | `fromDate`, `toDate`, `companyName` |
-| `tally_get_trial_balance` | Get Trial Balance financial report | `fromDate`, `toDate`, `companyName` |
-| `tally_get_balance_sheet` | Get Balance Sheet financial report | `toDate`, `companyName` |
-| `tally_get_profit_and_loss`| Get Profit & Loss Statement | `fromDate`, `toDate`, `companyName` |
-| `tally_get_voucher` | Fetch full details by exact Master ID or voucher number/GUID | `masterId` or `voucherNumberOrGuid`, `companyName` |
-| `tally_create_distributed_vouchers` | Distribute and post unique amounts on unoccupied working days, checking balances | `debitLedger`, `creditLedger`, `totalAmount`, numeric `month` and `year`, `maxAmountPerVoucher`, `dryRun` |
-| `tally_undo_month_vouchers` | Preview a ledger/month, then delete explicitly selected generated vouchers | `ledgerName`, numeric `month` and `year`, `dryRun`, `masterIds` |
-| `tally_delete_vouchers_batch` | Batch delete vouchers by Master IDs and Dates | `vouchers: [{ masterId, date }]` |
-| `tally_alter_voucher` | Verify the target and alter in place, preserving the original on rejection | `masterId`, current `date`, optional `newDate`, `voucherType`, `entries` |
-| `tally_get_ledger_monthly_summary` | Get FY month-by-month summary of Debits, Credits, and Closing Balance | `ledgerName`, `financialYearStart` |
-| `tally_get_ledger_balance` | Snapshot of ledger balance; a missing ledger is an error | `ledgerName`, `asOnDate` |
-| `tally_find_vouchers` | Search vouchers by ledger, date range, or type returning Master IDs | `ledgerName`, `fromDate`, `toDate`, `voucherType` |
-| `tally_post_gst_closing_batch` | Post complete standard 4-voucher month-end GST closing batch | `monthDate`, `monthName`, `itcClaim`, `rcmInward`, `outputSetOff`, `cashSettlement` |
-| `tally_get_ledger_vouchers` | Get exploded transaction vouchers for a ledger with date filter | `ledgerName`, `fromDate`, `toDate` |
-| `tally_get_vouchers_by_type` | Get all vouchers of a voucher type for a date range | `voucherType`, `fromDate`, `toDate` |
-| `tally_create_voucher` | Post a voucher (Receipt, Payment, Sales, Purchase, Journal, Contra) | `voucherType`, `date`, `entries`, `narration` |
-| `tally_create_ledger` | Create a new ledger master | `name`, `parentGroup`, `openingBalance`, `gstin` |
-| `tally_execute_tdl_xml` | Execute raw XML/TDL exports; imports must use native tools | `xmlPayload` (aliases: `tdlXml`, `xml`) |
+| `tally_check_connection` | Check Tally, list the open companies and show which one is used | None |
+| `tally_select_company` | Choose the default company; it must be open in Tally | `companyName` |
+| `tally_get_ledgers` | Ledger names and groups; balances, PAN, GSTIN and bank details for a group of up to 50 ledgers | `groupName`, `nameContains`, `includeDetails`, `limit`, `offset` |
+| `tally_get_groups` | All account groups | `companyName` |
+| `tally_get_stock_items` | Stock items, or one item as on a date | `stockItemName`, `asOnDate`, `limit`, `offset` |
+| `tally_get_trial_balance` | Trial Balance with each amount counted once in the totals | `fromDate`, `toDate`, `explode`, `includeOpening`, `includeTransactions` |
+| `tally_get_balance_sheet` | Balance Sheet groups, their largest items and both totals | `toDate`, `itemsPerGroup` |
+| `tally_get_profit_and_loss` | Income and expense groups, their ledgers and the net result | `fromDate`, `toDate`, `itemsPerGroup` |
+| `tally_get_ledger_balance` | Balance of one ledger; a missing ledger is an error | `ledgerName`, `asOnDate` |
+| `tally_get_ledger_monthly_summary` | Month-by-month totals of one ledger for a financial year | `ledgerName`, `financialYearStart` |
+| `tally_get_ledger_vouchers` | Statement of one ledger with totals | `ledgerName`, `fromDate`, `toDate`, `limit`, `offset` |
+| `tally_find_vouchers` | Search by period, type, ledger, narration or stock item. With only dates it is the day book | `fromDate`, `toDate`, `voucherType`, `ledgerName`, `narrationContains`, `stockItemName`, `limit`, `offset` |
+| `tally_get_voucher` | One voucher in full, by exact Master ID or voucher number/GUID | `masterId` or `voucherNumberOrGuid`, `includeRaw` |
+| `tally_get_contractor_audit_summary` | Audit readiness flags for a contractor's books | `fromDate`, `toDate` |
+| `tally_execute_tdl_xml` | Raw XML/TDL export for reports the other tools do not cover; imports are refused | `xmlPayload` (aliases: `tdlXml`, `xml`), `maxChars` |
+| `tally_create_voucher` | Post one voucher and verify the balances | `voucherType`, `date`, `entries`, `narration` |
+| `tally_create_distributed_vouchers` | Split a total over working days | `debitLedger`, `creditLedger`, `totalAmount`, `month`, `year`, `dryRun` |
+| `tally_post_gst_closing_batch` | Post the month-end GST closing journals | `monthDate`, `monthName`, `itcClaim`, `rcmInward`, `outputSetOff`, `cashSettlement`, `dryRun` |
+| `tally_alter_voucher` | Alter a voucher in place; the original survives a rejection | `masterId`, current `date`, `voucherType`, `entries` |
+| `tally_reclassify_ledger_batch` | Move imported bank vouchers from one contra ledger to the right ledgers (previews by default) | `fromLedger`, `counterpartyBankLedger`, `vouchers`, `dryRun` |
+| `tally_delete_vouchers_batch` | Delete one or more vouchers after checking all of them | `vouchers: [{ masterId, date }]` |
+| `tally_undo_month_vouchers` | Preview a ledger/month, then delete the vouchers you select | `ledgerName`, `month`, `year`, `dryRun`, `masterIds` |
+| `tally_create_ledger` | Create a ledger and read it back; refuses an existing name | `name`, `parentGroup`, `openingBalance`, `openingBalanceType`, `gstin` |
+| `tally_alter_ledger` | Change a ledger's name, group, opening balance or statutory details | `ledgerName`, `dryRun` |
+| `tally_create_group` | Create an account group | `name`, `parentGroup`, `dryRun` |
 
----
+Replies are compact JSON. Lists carry `total`, `truncated` and, when there is more, `nextOffset`. Balances are positive amounts with a `Dr` or `Cr` side.
 
-### 🌐 Google Chrome Tools (`chrome-*`)
+These tools were merged into others:
 
-| Tool Name | Description | Key Arguments |
-| :--- | :--- | :--- |
-| `chrome_check_connection` | Check connection to Chrome & list tab count | None |
-| `chrome_list_tabs` | List all open browser tabs (titles, URLs, IDs) | None |
-| `chrome_open_tab` | Open a new tab (optionally with URL) | `url` |
-| `chrome_close_tab` | Close a tab by index, title/URL, or active | `tabIdentifier` |
-| `chrome_navigate` | Navigate tab to a URL | `url`, `tabIdentifier`, `waitUntil` |
-| `chrome_get_content` | Extract rendered text or HTML (whole page or CSS selector) | `format` (`text`/`html`), `selector`, `tabIdentifier` |
-| `chrome_evaluate_js` | Execute JavaScript in page context and return result | `script`, `tabIdentifier` |
-| `chrome_click` | Click DOM element matching CSS selector | `selector`, `tabIdentifier`, `timeoutMs` |
-| `chrome_click_by_text` | Click element by visible text (buttons, links, panels) | `text`, `tabIdentifier` |
-| `chrome_type_text` | Type text into input/textarea element | `selector`, `text`, `clearFirst`, `tabIdentifier` |
-| `chrome_press_key` | Press keyboard key/hotkey combination (e.g. Enter, Tab, Escape, ArrowDown) | `key`, `modifiers`, `tabIdentifier` |
-| `chrome_wait_for_selector` | Wait for CSS selector to appear or reach visibility state | `selector`, `timeoutMs`, `visible`, `hidden` |
-| `chrome_smart_extract` | Semantic extraction of inputs, dropdowns, buttons, cards, and tables | `containerSelector`, `tabIdentifier` |
-| `chrome_take_screenshot` | Capture screenshot (returns base64 or saves PNG) | `path`, `fullPage`, `selector`, `tabIdentifier` |
-| `chrome_extract_tables` | Extract all tables/grids on page into structured JSON | `tabIdentifier` |
-| `chrome_extract_gstr3b_data` | Extract normalized figures from active GSTR-3B return | `tabIdentifier` |
-| `chrome_extract_table61_matrix` | Deep-extract complete Table 6.1 Payment Matrix (ITC set-off, RCM, cash, interest, fees) | `tabIdentifier` |
-| `chrome_fetch_gstr3b_period` | All-in-one automated extraction of GSTR-3B summary + Table 6.1 matrix for any FY/period | `financialYear`, `quarter`, `month` |
-| `chrome_dismiss_modals` | Dismiss open dialogs/modals via Escape & close buttons | `tabIdentifier` |
+| Removed | Use |
+| :--- | :--- |
+| `tally_get_companies` | `tally_check_connection` |
+| `tally_get_daybook`, `tally_get_vouchers_by_type`, `tally_find_vouchers_by_stock_item` | `tally_find_vouchers` |
+| `tally_get_stock_item_balance` | `tally_get_stock_items` with `stockItemName` |
+| `tally_delete_voucher` | `tally_delete_vouchers_batch` |
+| `tally_post_gst_month_closing` | `tally_post_gst_closing_batch` |
+
+The former Chrome tools (`chrome_*`) were removed: AI agents now have their own browsers. The [`gst-portal-automation`](.agents/skills/gst-portal-automation/SKILL.md) skill explains how to read the GST portal with one.
 
 ---
 
@@ -244,7 +200,7 @@ The raw XML tool also tolerates up to three accidentally nested `Arguments` enve
 This workspace includes built-in skills and rules for AI assistants in `.agents/`:
 
 - **[`tally-accounting`](.agents/skills/tally-accounting/SKILL.md)**: Runbook for the workspace cash limits, distributed entry generation, in-place voucher alteration, and ledger balance reconciliation.
-- **[`gst-portal-automation`](file:///C:/Users/HP/Mohammed/mcp/.agents/skills/gst-portal-automation/SKILL.md)**: Automated GST portal interaction, Table 4 ITC extraction, Table 6.1 matrix parsing, and 4-step closing batch posting.
+- **[`gst-portal-automation`](file:///C:/Users/HP/Mohammed/mcp/.agents/skills/gst-portal-automation/SKILL.md)**: Reading GSTR-3B with the agent's own browser and posting the 4-step closing batch.
 - **[`AGENTS.md`](file:///C:/Users/HP/Mohammed/mcp/AGENTS.md)**: Workspace operational rules enforcing native tool usage over ad-hoc scripts, data preservation (e.g. Voucher #134 protection), and pre/post verification checks.
 
 ---
@@ -265,16 +221,12 @@ Run the build and offline regression suite from the workspace root:
 npm test
 ```
 
-The suite checks MCP initialization and tool discovery over stdio, agy-cli argument compatibility, explicit XML export format, rejected inputs, protected voucher mutations, partial imports with actual IDs, exact amount totals, date constraints, and Chrome tab selection. It uses mocked Tally responses and browser objects, including an HTTP fixture that rejects exports without an XML format setting.
+The suite checks MCP initialization and tool discovery over stdio, agy-cli argument compatibility, explicit XML export format, rejected inputs, protected voucher mutations, partial imports with actual IDs, exact amount totals, and date constraints. It uses mocked Tally responses, including an HTTP fixture that rejects exports without an XML format setting.
 
-To run either server during development:
+To run the server during development:
 
 ```powershell
 # Test Tally Server (in packages/tally-server)
 cd packages/tally-server
-npx tsx src/index.ts
-
-# Test Chrome Server (in packages/chrome-server)
-cd packages/chrome-server
 npx tsx src/index.ts
 ```

@@ -123,13 +123,18 @@ test("compatibility rejects conflicting, unknown or wrongly routed arguments bef
     [rawTool, { xmlPayload: rawQuery, tdlXml: "different" }],
     [rawTool, { xmlPayload: rawQuery, xml: "different" }],
     [rawTool, { tdlXml: rawQuery, xml: "different" }],
-    [rawTool, { Arguments: { xmlPayload: rawQuery }, ToolName: "tally_delete_voucher" }],
+    [rawTool, { Arguments: { xmlPayload: rawQuery }, ToolName: "tally_delete_vouchers_batch" }],
     [rawTool, { Arguments: { xmlPayload: rawQuery }, ServerName: "another-server" }],
     [rawTool, { Arguments: { xmlPayload: rawQuery }, companyName: "Must not be ignored" }],
     [rawTool, { Arguments: "invalid JSON" }],
     [rawTool, { Arguments: [] }],
     [rawTool, { Arguments: { Arguments: { Arguments: { Arguments: { xmlPayload: rawQuery } } } } }],
     [rawTool, { tdlXml: rawQuery, unknown: true }],
+    // Selector rules are not published in the schemas, so the server must enforce them.
+    [rawTool, {}],
+    ["tally_alter_voucher", {}],
+    ["tally_alter_voucher", { masterId: "42", date: "20250530" }],
+    ["tally_alter_voucher", { masterId: "42", date: "20250530", voucherType: "Journal", ledgerReplacementBatch: {} }],
     [voucherTool, {}],
     [voucherTool, { masterId: 18248, voucherNumberOrGuid: "18248" }],
     [voucherTool, { masterId: 18248.5 }],
@@ -144,7 +149,7 @@ test("compatibility rejects conflicting, unknown or wrongly routed arguments bef
     [monthlyTool, { ledgerName: "Sales @ Nil", financialYear: "2025-26", financialYearStart: "2024" }],
     [monthlyTool, { ledgerName: "Sales @ Nil", financialYearStart: "2025garbage" }],
     ["tally_find_vouchers", { ledger: "Sales @ Nil" }],
-    ["tally_delete_voucher", { Arguments: { masterId: "42", date: "20250530" } }]
+    ["tally_delete_vouchers_batch", { Arguments: { vouchers: [{ masterId: "42", date: "20250530" }] } }]
   ]) {
     assert.equal((await client.callTool({ name, arguments: args })).isError, true, JSON.stringify(args));
   }

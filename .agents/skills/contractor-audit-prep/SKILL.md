@@ -10,7 +10,7 @@ description: >-
 
 # Contractor Audit Preparation Skill (TallyPrime & Statutory Reconciliation)
 
-This skill guides AI agents through auditing and preparing works/civil contractor books (e.g., NIC Business Code `06002`) in TallyPrime via `@mcp-bridge/tally-server` (and `@mcp-bridge/chrome-server` for GST portal data). It is designed so an agent can execute a full financial-year (Apr–Mar) readiness review or phased cleanup safely without corrupting live books.
+This skill guides AI agents through auditing and preparing works/civil contractor books (e.g., NIC Business Code `06002`) in TallyPrime via `@mcp-bridge/tally-server` (and your own built-in browser for GST portal data). It is designed so an agent can execute a full financial-year (Apr–Mar) readiness review or phased cleanup safely without corrupting live books.
 
 ---
 
@@ -29,15 +29,15 @@ Use this skill whenever the user asks to:
 
 ### Mandatory Read-Only Diagnostic Sequence
 Before proposing or executing **any** TallyPrime mutation, always run the following read-only tools first:
-1. `tally_check_connection` — Verify TallyPrime XML server connectivity and loaded company.
-2. `tally_get_companies` — Confirm active company name, `STARTINGFROM`, `ENDINGAT`, and `GUID` (call `tally_select_company` if multiple companies are open).
+1. `tally_check_connection` — Verify connectivity and confirm the active company.
+2. `tally_select_company` — Choose the company if several are open.
 3. `tally_get_contractor_audit_summary` — Run fast pre-audit health diagnostics (opening balance imbalance, negative `Cash-in-Hand`, Journal/Cash suspense concentration, statutory ledger presence, monthly voucher counts).
-4. `tally_get_ledgers` — Inspect all existing ledgers, parent groups, opening/closing balances, PAN, GSTIN, and TDS flags.
+4. `tally_get_ledgers` — List ledgers and parent groups. For balances, PAN, GSTIN and TDS flags add `includeDetails: true` with a `groupName` of up to 50 ledgers.
 5. `tally_get_trial_balance` (with `includeOpening: true`, `includeTransactions: true`, `explode: true`) — Inspect group- and ledger-level Opening, Debit, Credit, and Closing balances.
 
 ### Non-Negotiable Guardrails & Deferral Policy
 - **Pause on Incomplete Evidence**: Never post mutations, opening adjustments, or bank reclassifications if full-year bank statements (`01-Apr` to `31-Mar`), Form 26AS/AIS, GST returns, or user classification decisions (e.g., business vs. personal accounts, Sec 44AB vs. 44AD election) are missing. Deliver a **reconciliation report + missing-documents request** first and ask the user for confirmation.
-- **Native MCP Tools Only**: Never write temporary Python/JS scripts for tasks covered by native MCP tools (`tally_create_distributed_vouchers`, `tally_reclassify_ledger_batch`, `tally_alter_ledger`, `tally_alter_voucher`, `tally_get_ledger_balance`, `tally_find_vouchers`, `chrome_fetch_gstr3b_period`, `chrome_smart_extract`).
+- **Native MCP Tools Only**: Never write temporary Python/JS scripts for tasks covered by native MCP tools (`tally_create_distributed_vouchers`, `tally_reclassify_ledger_batch`, `tally_alter_ledger`, `tally_alter_voucher`, `tally_get_ledger_balance`, `tally_find_vouchers`).
 - **Protected User Vouchers**: Never modify, overwrite, or delete manually edited vouchers (e.g., **Voucher #134** dated `31-May-2025` for `₹9,314.43`). Automated safety checks reject protected vouchers by `VOUCHERNUMBER` + `DATE`.
 - **Section 40A(3) Cash Limit**: Any single-day cash payment/journal involving `Cash` and an expense or creditor ledger must **never exceed ₹10,000.00** per day per payee.
 - **Section 269ST Cash Receipt Limit**: Any single-day cash receipt (`Cash` debit) of **₹2,00,000.00 or more** is prohibited and blocked by safety validation.
@@ -52,12 +52,12 @@ Before proposing or executing **any** TallyPrime mutation, always run the follow
 | :--- | :--- | :--- |
 | **Pre-Flight** | `tally_get_contractor_audit_summary` | Read-only audit diagnostics: opening diff, negative cash, suspense concentration, statutory ledgers, monthly counts. |
 | **Pre-Flight / Recon** | `tally_get_ledgers`, `tally_get_groups`, `tally_get_trial_balance` | Full COA inventory with normalized `Dr`/`Cr` opening, period totals, closing balances, PAN/GSTIN/TDS metadata. |
-| **Pre-Flight / Recon** | `tally_get_balance_sheet`, `tally_get_profit_and_loss`, `tally_get_daybook` | Structured BS (`assets`, `liabilities`, `differenceInOpeningBalances`), P&L (`income`, `expenses`, `netProfitOrLoss`), and range Daybook. |
+| **Pre-Flight / Recon** | `tally_get_balance_sheet`, `tally_get_profit_and_loss`, `tally_find_vouchers` | Structured BS (`assets`, `liabilities`, `differenceInOpeningBalances`), P&L (`income`, `expenses`, `netProfitOrLoss`), and the day book (`tally_find_vouchers` with only dates). |
 | **Voucher Inspection** | `tally_find_vouchers`, `tally_get_voucher`, `tally_get_ledger_monthly_summary` | Fast search by ledger/type/date/narration (`limit`/`offset` supported), full single-voucher inspection, and month-wise summary. |
 | **Phase 1 (COA/Opening)** | `tally_create_group`, `tally_create_ledger`, `tally_alter_ledger` | Create subgroups (e.g., `TDS Receivable` under `Current Assets`) and missing statutory/loan/expense ledgers; update opening balances, parent groups, PAN, GSTIN, or TDS flags. |
 | **Phase 4 (Cleanup)** | `tally_reclassify_ledger_batch` | Reclassify blanket `Cash` contra lines on imported bank vouchers (both `debit` & `credit` sides) while preserving `BANKALLOCATIONS.LIST`. |
 | **Phase 5 (Adjustments)** | `tally_create_voucher`, `tally_alter_voucher`, `tally_post_gst_closing_batch` | Post verified year-end accrual, WIP, TDS, GST, loan interest, and depreciation entries. |
-| **GST Portal** | `chrome_fetch_gstr3b_period`, `chrome_smart_extract` | Extract GSTR-3B summaries & Table 6.1 payment matrix directly from GST Portal via CDP. |
+| **GST Portal** | *(your built-in browser)* | Read GSTR-3B summaries and the Table 6.1 payment table; see the `gst-portal-automation` skill. |
 
 ---
 
@@ -121,7 +121,7 @@ Bank portal PDF exports and Excel converters frequently truncate large annual st
   - Split any Income Tax Refund received (`AIS Part B4`) into **Principal Refund** (against `Income Tax Refund Receivable` / `Capital Account`) and **Interest u/s 244A** (under `Indirect Incomes`).
 
 ### 2. Reconcile GST Turnover (`GSTR-1` / `GSTR-3B`)
-- If the contractor is GST-registered (or crossed threshold turnover), pull `GSTR-3B` / `GSTR-1` via `chrome_fetch_gstr3b_period` / `chrome_smart_extract` or exported portal JSON/PDFs.
+- If the contractor is GST-registered (or crossed threshold turnover), pull `GSTR-3B` / `GSTR-1` via your built-in browser (steps in `gst-portal-automation`) or exported portal JSON/PDFs.
 - Reconcile **Taxable Value (GSTR-1 / GSTR-3B Table 3.1(a))** against **26AS Sec 194C Gross Receipts** and **Contract Revenue in P&L**.
 - Confirm GST registration requirement if aggregate turnover exceeds threshold (₹20L services / ₹40L goods; works contract is treated as a **supply of service** under Schedule II of CGST Act -> **₹20L threshold**, or ₹10L in special category states).
 
@@ -216,7 +216,7 @@ After all bank statements are completely imported and reclassified, post verifie
    - Verify **Sec 40A(3)** compliance across all `Cash` payments (`<= ₹10,000` per day per payee).
 4. **GST Reconciliation & Year-End Closing (`GSTR-1`, `GSTR-3B`, `GSTR-2B`)**:
    - Reconcile `GSTR-1` outward supplies vs. `Contract Receipts` in P&L.
-   - Reconcile `Input CGST/SGST/IGST` in books vs. `GSTR-2B` eligible ITC and `Table 4` / `Table 6.1` of `GSTR-3B` (use `tally_post_gst_closing_batch` / `tally_post_gst_month_closing` for monthly set-offs).
+   - Reconcile `Input CGST/SGST/IGST` in books vs. `GSTR-2B` eligible ITC and `Table 4` / `Table 6.1` of `GSTR-3B` (use `tally_post_gst_closing_batch` for monthly set-offs).
    - Check **Reverse Charge Mechanism (RCM)** liability on GTA/freight or notified services.
 5. **Fixed Assets, Loans & Section 32 Depreciation**:
    - Capitalize vehicles (e.g., Car bought on loan), site machinery, centering/shuttering materials, and tools under `Fixed Assets`; record **Sec 32 Income Tax WDV Depreciation** (`15%` plant/machinery/motor cars, `40%` computers, half-rate if put to use `< 180 days` after `03-Oct`).

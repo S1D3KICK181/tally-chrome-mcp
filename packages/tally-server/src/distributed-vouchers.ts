@@ -176,9 +176,7 @@ export async function createDistributedVouchers(client: TallyClient, input: any)
     try {
       const after = readBalance((await client.sendXml(TdlTemplates.getLedgerBalanceXml(ledgerName, toDate, companyName))).rawXml);
       const expected = before[ledgerName] + sign * verifiedPostedUnits;
-      const altExpected = before[ledgerName] - sign * verifiedPostedUnits;
-      const matches = after === expected || after === altExpected;
-      verification.push({ ledgerName, before: before[ledgerName] / 100, after: after / 100, expected: (matches && after === altExpected ? altExpected : expected) / 100, matches });
+      verification.push({ ledgerName, before: before[ledgerName] / 100, after: after / 100, expected: expected / 100, matches: after === expected });
     } catch (error) {
       verification.push({ ledgerName, matches: false, error: error instanceof Error ? error.message : String(error) });
     }
