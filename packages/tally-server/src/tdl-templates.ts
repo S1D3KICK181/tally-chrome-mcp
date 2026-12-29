@@ -1097,10 +1097,27 @@ export class TdlTemplates {
     `.trim();
   }
 
+  /** Name and aliases of one ledger. */
+  public static getLedgerAliasesXml(ledgerName: string, companyName?: string): string {
+    const compHeader = companyName ? `<SVCURRENTCOMPANY>${this.escapeXml(companyName)}</SVCURRENTCOMPANY>` : "";
+    return `
+      <ENVELOPE>
+        <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>LedgerAliases</ID></HEADER>
+        <BODY><DESC>
+          <STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>${compHeader}</STATICVARIABLES>
+          <TDL><TDLMESSAGE>
+            <COLLECTION NAME="LedgerAliases"><TYPE>Ledger</TYPE><NATIVEMETHOD>LanguageName</NATIVEMETHOD><FILTER>IsNamedLedger</FILTER></COLLECTION>
+            <SYSTEM TYPE="Formulae" NAME="IsNamedLedger">$Name = "${this.escapeTdlStringLiteral(ledgerName)}"</SYSTEM>
+          </TDLMESSAGE></TDL>
+        </DESC></BODY>
+      </ENVELOPE>
+    `.trim();
+  }
+
   /**
    * Generate XML to alter an existing Master Ledger in TallyPrime (only emits specified tags)
    */
-  public static alterLedgerXml(input: AlterLedgerInput, companyName?: string): string {
+  public static alterLedgerXml(input: AlterLedgerInput, companyName?: string, aliases: string[] = []): string {
     if (!input.ledgerName?.trim()) throw new Error("ledgerName is required");
     if (input.newName !== undefined && input.newName.trim() === "") {
       throw new Error("newName cannot be blank or whitespace-only");
@@ -1122,7 +1139,10 @@ export class TdlTemplates {
     const parts: string[] = [];
 
     if (input.newName !== undefined && input.newName.trim()) {
-      parts.push(`<NAME>${this.escapeXml(input.newName.trim())}</NAME>`);
+      // Same layout as Tally's own exports: the name first, then the aliases. Tally saves this
+      // at once but shows the old name until the company is reopened.
+      const names = [input.newName.trim(), ...aliases].map(name => `<NAME>${this.escapeXml(name)}</NAME>`).join("");
+      parts.push(`<LANGUAGENAME.LIST><NAME.LIST TYPE="String">${names}</NAME.LIST><LANGUAGEID>1033</LANGUAGEID></LANGUAGENAME.LIST>`);
     }
     if (input.parentGroup !== undefined && input.parentGroup.trim()) {
       parts.push(`<PARENT>${this.escapeXml(input.parentGroup.trim())}</PARENT>`);

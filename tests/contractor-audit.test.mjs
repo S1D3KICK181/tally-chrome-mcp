@@ -562,15 +562,20 @@ test("5b. tally_alter_ledger sign conventions, partial tag omission, dryRun prev
   assert.match(crXml, /<INCOMETAXNUMBER>ABCDE1234F<\/INCOMETAXNUMBER>/);
   assert.doesNotMatch(crXml, /<NAME>/);
 
-  let state = { name: "Cash Old", parent: "Cash-in-Hand", op: "0.00", cl: "-87358.39" };
+  let state = { name: "Cash Old", aliases: ["Petty & Till"], parent: "Cash-in-Hand", op: "0.00", cl: "-87358.39" };
   const tally = fakeClient(xml => {
     if (isWrite(xml)) {
       const parsed = tally.parseXmlString(xml);
       const ledger = parsed.ENVELOPE.BODY.IMPORTDATA.REQUESTDATA.TALLYMESSAGE.LEDGER;
-      if (ledger.NAME) state.name = ledger.NAME;
+      const names = ledger["LANGUAGENAME.LIST"]?.["NAME.LIST"]?.NAME;
+      if (names) [state.name, ...state.aliases] = [names].flat();
       if (ledger.PARENT) state.parent = ledger.PARENT;
       if (ledger.OPENINGBALANCE !== undefined) state.op = ledger.OPENINGBALANCE;
       return "<RESPONSE><ALTERED>1</ALTERED><ERRORS>0</ERRORS></RESPONSE>";
+    }
+    if (xml.includes("<ID>LedgerAliases</ID>")) {
+      const names = [state.name, ...state.aliases].map(name => `<NAME>${name.replace("&", "&amp;")}</NAME>`).join("");
+      return `<ENVELOPE><LEDGER NAME="${state.name}"><LANGUAGENAME.LIST><NAME.LIST TYPE="String">${names}</NAME.LIST></LANGUAGENAME.LIST></LEDGER></ENVELOPE>`;
     }
     if (xml.includes(`"${state.name}"`)) {
       return `<ENVELOPE><FNAME>${state.name}</FNAME><FPARENT>${state.parent}</FPARENT><FOPBAL>${state.op}</FOPBAL><FCLBAL>${state.cl}</FCLBAL></ENVELOPE>`;
@@ -602,6 +607,33 @@ test("5b. tally_alter_ledger sign conventions, partial tag omission, dryRun prev
   assert.equal(tally.calls.filter(c => isWrite(c.xml)).length, 1);
   // Last query must have targeted the newName ("Cash")
   assert.match(tally.calls[tally.calls.length - 1].xml, /"Cash"/);
+  assert.equal(applied.verification.nameMatches, true);
+  assert.deepEqual(state.aliases, ["Petty & Till"]);
+});
+
+test("5c. tally_alter_ledger says when a rename needs the company reopened, fails one Tally did not save, and refuses a name another ledger uses", async t => {
+  const balance = name => `<ENVELOPE><FNAME>${name}</FNAME><FPARENT>Suspense A/c</FPARENT><FOPBAL>0.00</FOPBAL><FCLBAL>-100.00</FCLBAL></ENVELOPE>`;
+  let saved = "Old Name";
+  const tally = fakeClient(xml => {
+    if (isWrite(xml)) return "<RESPONSE><ALTERED>1</ALTERED><ERRORS>0</ERRORS></RESPONSE>";
+    if (xml.includes("<ID>LedgerAliases</ID>")) return `<ENVELOPE><NAME.LIST TYPE="String"><NAME>${saved}</NAME></NAME.LIST></ENVELOPE>`;
+    return balance(xml.includes('"Taken"') ? "Taken" : "Old Name");
+  });
+  const client = await connect(t, tally);
+
+  const taken = await client.callTool({ name: "tally_alter_ledger", arguments: { ledgerName: "Old Name", newName: "Taken" } });
+  assert.equal(taken.isError, true);
+  assert.match(taken.content[0].text, /already used/);
+  assert.equal(tally.calls.filter(c => isWrite(c.xml)).length, 0);
+
+  const notSaved = await client.callTool({ name: "tally_alter_ledger", arguments: { ledgerName: "Old Name", newName: "New Name" } });
+  assert.equal(notSaved.isError, true);
+  assert.equal(JSON.parse(notSaved.content[0].text).verification.nameMatches, false);
+
+  saved = "New Name";
+  const renamed = parseToolJson(await client.callTool({ name: "tally_alter_ledger", arguments: { ledgerName: "Old Name", newName: "New Name" } }));
+  assert.equal(renamed.success, true);
+  assert.match(renamed.note, /until the company is shut and reopened/);
 });
 
 // ============================================================================

@@ -931,7 +931,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
           newName: {
             type: "string",
             minLength: 1,
-            description: "Optional new name to rename the ledger to"
+            description: "Optional new name to rename the ledger to. Tally shows it only after the company is shut and reopened."
           },
           parentGroup: {
             type: "string",
@@ -1464,12 +1464,22 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
           if (input.openingBalance !== undefined && input.openingBalanceType !== "Dr" && input.openingBalanceType !== "Cr") {
             throw new Error("openingBalanceType ('Dr' or 'Cr') is required when openingBalance is provided");
           }
-          const alterXml = TdlTemplates.alterLedgerXml(input, comp);
+          let alterXml = TdlTemplates.alterLedgerXml(input, comp);
+          const newName = input.newName?.trim();
+          const savedNames = async (ledger: string) =>
+            [...(await tallyClient.sendXml(TdlTemplates.getLedgerAliasesXml(ledger, comp))).rawXml.matchAll(/<NAME>[^<]*<\/NAME>/g)]
+              .map(match => readTag(match[0], "NAME") ?? "");
 
           const beforeRaw = (await tallyClient.sendXml(TdlTemplates.getLedgerBalanceXml(input.ledgerName, undefined, comp))).rawXml;
           const beforeName = readTag(beforeRaw, "FNAME");
           if (!beforeName) {
             throw new Error(`Ledger '${input.ledgerName}' does not exist in Tally; use tally_create_ledger to create it`);
+          }
+          if (newName) {
+            const takenBy = readTag((await tallyClient.sendXml(TdlTemplates.getLedgerBalanceXml(newName, undefined, comp))).rawXml, "FNAME");
+            if (takenBy && takenBy !== beforeName) throw new Error(`'${newName}' is already used by ledger '${takenBy}'`);
+            const aliases = (await savedNames(beforeName)).filter(name => name && name !== beforeName && name !== newName);
+            alterXml = TdlTemplates.alterLedgerXml({ ...input, ledgerName: beforeName }, comp, aliases);
           }
           const beforeOpStr = readTag(beforeRaw, "FOPBAL") ?? "0.00";
           const beforeOpVal = beforeOpStr === "" ? 0 : parseTallyMoney(beforeOpStr);
@@ -1510,7 +1520,7 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
             };
           }
 
-          const verifyTarget = input.newName?.trim() || input.ledgerName;
+          const verifyTarget = newName || input.ledgerName;
           const afterRaw = (await tallyClient.sendXml(TdlTemplates.getLedgerBalanceXml(verifyTarget, undefined, comp))).rawXml;
           const afterName = readTag(afterRaw, "FNAME");
           if (!afterName) {
@@ -1536,7 +1546,9 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
             : undefined;
           const openingMatches = expectedSignedOpening === undefined || moneyUnits(afterOpVal) === moneyUnits(expectedSignedOpening);
           const parentMatches = input.parentGroup === undefined || afterParent.toLowerCase() === input.parentGroup.trim().toLowerCase();
-          const verified = openingMatches && parentMatches;
+          const reopenNeeded = Boolean(newName) && afterName !== newName;
+          const nameMatches = !reopenNeeded || (await savedNames(afterName))[0] === newName;
+          const verified = openingMatches && parentMatches && nameMatches;
 
           return {
             isError: !verified,
@@ -1548,7 +1560,9 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
                   altered: status.count,
                   before,
                   after,
-                  verification: { openingMatches, parentMatches }
+                  verification: { openingMatches, parentMatches, nameMatches },
+                  ...(!nameMatches ? { error: `Not renamed: Tally did not save '${newName}'. Rename the ledger in Tally's Alter screen.` }
+                    : reopenNeeded ? { note: `'${newName}' is saved, but Tally shows '${afterName}' until the company is shut and reopened. Reopen it before posting to this ledger.` } : {})
                 })
               }
             ]
