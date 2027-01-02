@@ -42,7 +42,7 @@ test("the built stdio server initializes and publishes its tools", { timeout: 15
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 25);
+    assert.equal(tools.length, 26);
     assert.equal(new Set(tools.map(tool => tool.name)).size, tools.length);
     assert.ok(client.getInstructions()?.length > 0);
     assert.ok(tools.every(tool => tool.annotations && tool.inputSchema.additionalProperties === false));

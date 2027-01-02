@@ -161,6 +161,7 @@ The raw XML tool also tolerates up to three accidentally nested `Arguments` enve
 | `tally_get_trial_balance` | Trial Balance with each amount counted once in the totals | `fromDate`, `toDate`, `explode`, `includeOpening`, `includeTransactions` |
 | `tally_get_balance_sheet` | Balance Sheet groups, their largest items and both totals | `toDate`, `itemsPerGroup` |
 | `tally_get_profit_and_loss` | Income and expense groups, their ledgers and the net result | `fromDate`, `toDate`, `itemsPerGroup` |
+| `tally_get_gst_annual_computation` | GST Annual Computation: tax on sales and input tax credit, listing any vouchers left out | `fromDate`, `toDate` |
 | `tally_get_ledger_balance` | Balance of one ledger; a missing ledger is an error | `ledgerName`, `asOnDate` |
 | `tally_get_ledger_monthly_summary` | Month-by-month totals of one ledger for a financial year | `ledgerName`, `financialYearStart` |
 | `tally_get_ledger_vouchers` | Statement of one ledger with totals | `ledgerName`, `fromDate`, `toDate`, `limit`, `offset` |

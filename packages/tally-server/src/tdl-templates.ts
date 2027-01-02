@@ -1246,6 +1246,84 @@ export class TdlTemplates {
   }
 
   /**
+   * Vouchers that Tally includes in GST returns or marks uncertain, with their GST lines.
+   *
+   * Tally's own "GST Computation" export is not used: in testing it returned only an entry that
+   * carried the old nature field (GSTOvrdnNature) and left every other amount blank.
+   */
+  public static getGstVouchersXml(fromDate: string, toDate: string, companyName?: string): string {
+    const compHeader = companyName ? `<SVCURRENTCOMPANY>${this.escapeXml(companyName)}</SVCURRENTCOMPANY>` : "";
+    const field = (name: string, formula: string) => `<FIELD NAME="${name}"><SET>${formula}</SET></FIELD>`;
+    const gstFields = (prefix: string) => [
+      field(`${prefix}Amt`, "$Amount"),
+      field(`${prefix}Side`, `if $$IsDr:$Amount then "Dr" else "Cr"`),
+      field(`${prefix}Tax`, "$GSTOvrdnTaxability"),
+      field(`${prefix}Nat`, "$GSTOvrdnStoredNature"),
+      field(`${prefix}Val`, "$GSTOvrdnAssessableValue"),
+      field(`${prefix}Rcm`, "$GSTOvrdnIsRevChargeAppl"),
+      field(`${prefix}Inel`, "$GSTOvrdnIneligibleITC")
+    ].join("");
+    const lineFields = ["Amount", "GSTOvrdnTaxability", "GSTOvrdnStoredNature", "GSTOvrdnAssessableValue", "GSTOvrdnIsRevChargeAppl", "GSTOvrdnIneligibleITC"];
+    // Named fields only: fetching LedgerEntries.* takes several times as long.
+    const fetch = [
+      "MasterId", "Date", "VoucherNumber", "VoucherTypeName", "GSTRegistration", "IsReverseChargeApplicable", "VchGSTStatusIsIncluded", "VchGSTStatusIsUncertain",
+      "LedgerEntries.LedgerName", ...lineFields.map(name => `LedgerEntries.${name}`), ...lineFields.map(name => `AllInventoryEntries.${name}`)
+    ].join(", ");
+
+    return `
+      <ENVELOPE>
+        <HEADER>
+          <VERSION>1</VERSION>
+          <TALLYREQUEST>Export</TALLYREQUEST>
+          <TYPE>Data</TYPE>
+          <ID>MCPGstVouchers</ID>
+        </HEADER>
+        <BODY>
+          <DESC>
+            <STATICVARIABLES>
+              <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+              <SVFROMDATE TYPE="Date">${this.formatTallyDate(fromDate)}</SVFROMDATE>
+              <SVTODATE TYPE="Date">${this.formatTallyDate(toDate)}</SVTODATE>
+              ${compHeader}
+            </STATICVARIABLES>
+            <TDL>
+              <TDLMESSAGE>
+                <REPORT NAME="MCPGstVouchers"><FORMS>MCPGstForm</FORMS></REPORT>
+                <FORM NAME="MCPGstForm"><PARTS>MCPGstPart</PARTS></FORM>
+                <PART NAME="MCPGstPart"><LINES>MCPGstLine</LINES><REPEAT>MCPGstLine : MCPGstCol</REPEAT><SCROLLED>Vertical</SCROLLED></PART>
+                <LINE NAME="MCPGstLine"><FIELDS>GVMid, GVDate, GVNo, GVType, GVBase, GVReg, GVRcm, GVStatus</FIELDS><EXPLODE>MCPGstLedPart</EXPLODE><EXPLODE>MCPGstInvPart</EXPLODE></LINE>
+                ${field("GVMid", "$MasterId")}
+                ${field("GVDate", "$Date")}
+                ${field("GVNo", "$VoucherNumber")}
+                ${field("GVType", "$VoucherTypeName")}
+                ${field("GVBase", `if $$IsSales:$VoucherTypeName then "Outward" else if $$IsCreditNote:$VoucherTypeName then "Outward" else if $$IsPurchase:$VoucherTypeName then "Inward" else if $$IsDebitNote:$VoucherTypeName then "Inward" else "Other"`)}
+                ${field("GVReg", "$GSTRegistration")}
+                ${field("GVRcm", "$IsReverseChargeApplicable")}
+                ${field("GVStatus", `if $VchGSTStatusIsIncluded then "Included" else "Uncertain"`)}
+                <PART NAME="MCPGstLedPart"><LINES>MCPGstLedLine</LINES><REPEAT>MCPGstLedLine : LedgerEntries</REPEAT></PART>
+                <LINE NAME="MCPGstLedLine"><FIELDS>GLAmt, GLSide, GLTax, GLNat, GLVal, GLRcm, GLInel, GLName, GLKind, GLHead</FIELDS></LINE>
+                ${gstFields("GL")}
+                ${field("GLName", "$LedgerName")}
+                ${field("GLKind", "$TaxType:Ledger:$LedgerName")}
+                ${field("GLHead", "$GSTDutyHead:Ledger:$LedgerName")}
+                <PART NAME="MCPGstInvPart"><LINES>MCPGstInvLine</LINES><REPEAT>MCPGstInvLine : AllInventoryEntries</REPEAT></PART>
+                <LINE NAME="MCPGstInvLine"><FIELDS>GIAmt, GISide, GITax, GINat, GIVal, GIRcm, GIInel</FIELDS></LINE>
+                ${gstFields("GI")}
+                <COLLECTION NAME="MCPGstCol">
+                  <TYPE>Voucher</TYPE>
+                  <FETCH>${fetch}</FETCH>
+                  <FILTER>MCPGstRelevant</FILTER>
+                </COLLECTION>
+                <SYSTEM TYPE="Formulae" NAME="MCPGstRelevant">$VchGSTStatusIsIncluded OR $VchGSTStatusIsUncertain</SYSTEM>
+              </TDLMESSAGE>
+            </TDL>
+          </DESC>
+        </BODY>
+      </ENVELOPE>
+    `.trim();
+  }
+
+  /**
    * Search / find vouchers with criteria (lightweight non-wildcard fetch + one-sided Journal amount)
    */
   public static findVouchersXml(filters: {

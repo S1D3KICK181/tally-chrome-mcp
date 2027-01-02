@@ -71,13 +71,13 @@ const isWrite = xml => /<TALLYREQUEST>Import Data<\/TALLYREQUEST>/.test(xml);
 // ============================================================================
 // 1. Tool Registration & Schema Invariants
 // ============================================================================
-test("1. All 25 Tally tools are registered with unique names, annotations, and additionalProperties: false", async t => {
+test("1. All 26 Tally tools are registered with unique names, annotations, and additionalProperties: false", async t => {
   const tally = fakeClient(() => "<ENVELOPE/>");
   const client = await connect(t, tally);
   const { tools } = await client.listTools();
 
-  assert.equal(tools.length, 25);
-  assert.equal(new Set(tools.map(tool => tool.name)).size, 25);
+  assert.equal(tools.length, 26);
+  assert.equal(new Set(tools.map(tool => tool.name)).size, 26);
 
   for (const tool of tools) {
     assert.ok(tool.annotations, `Missing annotations on ${tool.name}`);
@@ -1051,7 +1051,7 @@ test("8. TallyClient defaults timeoutMs to 60000, supports constructor & per-cal
   try {
     await client.connect(transport);
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 25);
+    assert.equal(tools.length, 26);
   } finally {
     await client.close();
   }

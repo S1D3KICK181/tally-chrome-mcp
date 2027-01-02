@@ -8,6 +8,7 @@ import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv
 import { TallyClient } from "./tally-client.js";
 import { TdlTemplates, asArray, normalizeGroupsResponse, normalizeStockItemsResponse } from "./tdl-templates.js";
 import { contractorAuditSummary, findVouchers, ledgerBalance, ledgerMonthlySummary, ledgerStatement, listLedgers, loadGroups, page, parseBalanceSheetReport, parseProfitAndLossReport, trialBalance } from "./reports.js";
+import { gstAnnualComputation } from "./gst-computation.js";
 import { createDistributedVouchers } from "./distributed-vouchers.js";
 import { deleteVouchers, getMutationTarget, undoMonthVouchers } from "./mutations.js";
 import { importResult, moneyUnits, parseTallyMoney, readBalance, readTag, validateVoucher } from "./safety.js";
@@ -201,6 +202,19 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
           itemsPerGroup: { type: "integer", minimum: 0, maximum: 1000, description: "Largest items listed in each group (default 50). Group totals always cover everything." },
           companyName: { type: "string", description: "Company, if several are open" }
         }
+      }
+    },
+    {
+      name: "tally_get_gst_annual_computation",
+      description: "GST Annual Computation: taxable value, IGST, CGST, SGST and cess on sales, and input tax credit, added up from the vouchers Tally includes in GST returns. Reverse charge, ineligible credit, journals and anything unclear are left out and listed in notCounted; complete is false when there are any. uncertain lists vouchers Tally itself leaves out until corrected. Tally is busy while it runs, for a full year up to a minute or more.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          fromDate: { type: "string", description: "Start date, YYYYMMDD (1 April for a full year)" },
+          toDate: { type: "string", description: "End date, YYYYMMDD" },
+          companyName: { type: "string", description: "Company, if several are open" }
+        },
+        required: ["fromDate", "toDate"]
       }
     },
     {
@@ -1194,6 +1208,10 @@ export function registerTallyTools(server: Server, tallyClient: TallyClient) {
         case "tally_get_profit_and_loss": {
           const { json, rawXml } = await tallyClient.sendXml(TdlTemplates.getProfitAndLossXml({ fromDate: args.fromDate, toDate: args.toDate }, comp));
           return reply({ success: true, ...parseProfitAndLossReport(json, rawXml, args.itemsPerGroup) });
+        }
+
+        case "tally_get_gst_annual_computation": {
+          return reply({ success: true, ...await gstAnnualComputation(tallyClient, { fromDate: args.fromDate, toDate: args.toDate }, comp) });
         }
 
         case "tally_get_voucher": {
